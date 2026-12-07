@@ -142,6 +142,17 @@ describe('storeWorkload request shape', () => {
     assert.equal(q.get('fileCount'), '12');
   });
 
+  // #1216: what the control plane's deploy events report.
+  it('passes through the deploy context', async () => {
+    const calls = stubFetch();
+    await call({ params: { domain: 'ok.test', cliVersion: '0.2.0', os: 'linux', ci: '1', generator: 'hugo' } });
+    const q = new URL(calls[0].url).searchParams;
+    assert.equal(q.get('cliVersion'), '0.2.0');
+    assert.equal(q.get('os'), 'linux');
+    assert.equal(q.get('ci'), '1');
+    assert.equal(q.get('generator'), 'hugo');
+  });
+
   it('omits empty params rather than sending blanks', async () => {
     const calls = stubFetch();
     await call({

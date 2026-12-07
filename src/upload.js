@@ -26,6 +26,12 @@ const PASSTHROUGH = [
   'name',
   'encryptionLevel',
   'fileCount',
+  // What the control plane's deploy events report (#1216): this CLI's
+  // version, the OS, whether it runs in CI, and the detected generator.
+  'cliVersion',
+  'os',
+  'ci',
+  'generator',
 ];
 
 /**

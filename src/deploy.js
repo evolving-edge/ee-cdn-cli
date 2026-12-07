@@ -13,6 +13,7 @@
  */
 import { ensurePragmas } from './pragmas.js';
 import { existsSync, mkdirSync, rmSync, statSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 
@@ -28,6 +29,29 @@ import {
   scratchFile,
 } from './builder.js';
 import { publishWorkload } from './upload.js';
+import { detectGenerator } from './detect.js';
+
+const { version: CLI_VERSION } = createRequire(import.meta.url)('../package.json');
+
+/** Whether this runs in CI: the variable every common CI service sets. */
+export function runningInCI(env = process.env) {
+  const v = (env.CI ?? '').toLowerCase();
+  return Boolean((v && v !== 'false' && v !== '0') || env.GITHUB_ACTIONS || env.GITLAB_CI || env.BUILDKITE || env.CIRCLECI || env.JENKINS_URL);
+}
+
+/**
+ * What the deploy request tells the control plane about how it was made
+ * (#1216), for its deploy events. Sent as query parameters on the requests a
+ * deploy already makes: nothing extra is sent, and nothing else leaves.
+ */
+export function deployContext({ dir, generator = null, env = process.env, platform = process.platform } = {}) {
+  return {
+    cliVersion: CLI_VERSION,
+    os: platform,
+    ci: runningInCI(env) ? '1' : '',
+    generator: generator || detectGenerator({ dir }),
+  };
+}
 
 /**
  * Where a downloaded ee-builder is kept when the caller has nowhere better.
@@ -79,6 +103,7 @@ export async function deploySite({
   imageReport = null,
   imageMaxWidth = null,
   key = null,
+  generator = null,
   logger = console,
 }) {
   const src = isAbsolute(dir) ? dir : resolve(process.cwd(), dir);
@@ -174,6 +199,7 @@ export async function deploySite({
     encryptionLevel: `level${level}`,
     fileCount: result.fileCount,
     name: name ?? domain,
+    ...deployContext({ dir: src, generator }),
   };
   for (const key of METADATA) {
     if (metadata[key]) params[key] = metadata[key];
