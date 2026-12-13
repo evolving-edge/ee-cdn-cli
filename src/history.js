@@ -57,11 +57,18 @@ function hint(status, json) {
   }
 }
 
+// The 403 requireAuth sends when the token lacks the role.
+function isPermissionError(status, json) {
+  return status === 403 && json.error === 'Insufficient permissions';
+}
+
 function failure(action, status, json, { hints = true } = {}) {
-  // A move answers 404 and 409 for several causes (content no longer stored,
-  // a target gone, another deploy first), each explained in its error, so a
-  // hint chosen by status alone would mislead there.
-  const extra = hints || ![404, 409].includes(status) ? hint(status, json) : '';
+  // A move answers 403, 404 and 409 for several causes (a domain claimed by
+  // another project, a workload the project doesn't own, content no longer
+  // stored, a target gone, another deploy first), each explained in its
+  // error, so a hint chosen by status alone would mislead there. Only the
+  // token's own missing permission gets the token hint (#1244).
+  const extra = hints || ![403, 404, 409].includes(status) || isPermissionError(status, json) ? hint(status, json) : '';
   return new Error(`${action} failed: ${status} ${json.error || `HTTP ${status}`}${extra}`);
 }
 

@@ -108,6 +108,19 @@ describe('deploy history client (#752)', () => {
     const again = await moveDeploy({ controlPlane: CP, token: 'tok', id: 'dep_a', action: 'rollback', env: {} });
     assert.equal(again.alreadyServing, true);
   });
+
+  it('a move refused by the owner or claim check gets no token hint; a missing permission does (#1244)', async () => {
+    fakeControlPlane([], { moveStatus: 403, moveBody: { error: 'this content is already deployed by another project' } });
+    await assert.rejects(
+      moveDeploy({ controlPlane: CP, token: 'tok', id: 'dep_a', action: 'rollback', env: {} }),
+      (err) => /403 this content is already deployed by another project/.test(err.message) && !/workload:write/.test(err.message),
+    );
+    fakeControlPlane([], { moveStatus: 403, moveBody: { error: 'Insufficient permissions' } });
+    await assert.rejects(
+      moveDeploy({ controlPlane: CP, token: 'tok', id: 'dep_a', action: 'promote', env: {} }),
+      /403 Insufficient permissions.*workload:write/s,
+    );
+  });
 });
 
 describe('planMove: what a Level 1 move breaks (#752)', () => {
