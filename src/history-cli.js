@@ -6,7 +6,7 @@ import { parseArgs } from 'node:util';
 import { createInterface } from 'node:readline/promises';
 
 import { DEFAULT_CONTROL_PLANE } from './builder.js';
-import { currentDeploy, formatDeploy, getDeploy, listDeploys, moveDeploy, planMove } from './history.js';
+import { currentDeploy, formatDeploy, getDeploy, listDeploys, moveDeploy, moveDomain, planMove } from './history.js';
 
 export const HISTORY_COMMANDS = new Set(['history', 'rollback', 'promote']);
 
@@ -121,17 +121,18 @@ export async function runHistoryCommand(command, argv, { env = process.env, out 
     if (command === 'promote' && !to.targetId) {
       return fail(`${id} names no deployment target, so there is no domain to promote it to. Roll back to it instead: ee-deploy rollback ${id}`, 1);
     }
+    const domain = moveDomain(to, command);
     let from = null;
     try {
-      from = await currentDeploy({ ...api, to, action: command });
+      from = await currentDeploy({ ...api, domain });
     } catch {
-      // Unknown: planMove warns about what it can't tell.
+      // Unknown: planMove warns, and asks, when it can't tell.
     }
     if (from && from.id === to.id) {
-      out.log(`${to.domain} already serves ${id}. Nothing to do.`);
+      out.log(`${domain} already serves ${id}. Nothing to do.`);
       return 0;
     }
-    const plan = planMove({ from, to });
+    const plan = planMove({ from, to, domain });
     for (const w of plan.warnings) out.error(`Warning: ${w}`);
     if (plan.confirm && !opts.yes) {
       if (!stdin.isTTY) return fail('stopped before moving the domain. Rerun with --yes to move it anyway.');

@@ -107,14 +107,23 @@ export async function moveDeploy({ controlPlane, token, id, action, projectId, o
 }
 
 /**
- * The deploy the domain serves now, from the history: the live record of the
- * domain (rollback) or of the deployment target (promote). null when the
- * history doesn't say (an admin repointed the domain, or it is past the page).
+ * The domain a move of `to` changes: the one it was deployed to (rollback),
+ * or its deployment target's, as the control plane reads it (promote). ""
+ * when the control plane did not say.
  */
-export async function currentDeploy({ controlPlane, token, to, action, projectId, orgId }) {
-  const query = action === 'rollback' ? { domain: to.domain } : { targetId: to.targetId };
-  const { deploys } = await listDeploys({ controlPlane, token, projectId, orgId, ...query, limit: 100 });
-  return deploys.find((d) => d.live && d.domain) ?? null;
+export function moveDomain(to, action) {
+  return (action === 'rollback' ? to.domain : to.promoteDomain) || '';
+}
+
+/**
+ * The deploy `domain` serves now, from its history: its live record. null
+ * when the history doesn't say (no domain known, an admin repointed it, or
+ * the live record is past the first 100).
+ */
+export async function currentDeploy({ controlPlane, token, domain, projectId, orgId }) {
+  if (!domain) return null;
+  const { deploys } = await listDeploys({ controlPlane, token, projectId, orgId, domain, limit: 100 });
+  return deploys.find((d) => d.live && d.domain === domain) ?? null;
 }
 
 const levelNumber = (level) => Number(String(level ?? '').replace('level', '')) || 0;
@@ -122,9 +131,10 @@ const levelNumber = (level) => Number(String(level ?? '').replace('level', '')) 
 /**
  * What moving the domain from `from` (null when unknown) to `to` means for
  * the people who use the site: warnings to show, and whether to ask before
- * moving. Only Level 1 changes what a visitor's link must carry.
+ * moving. Only Level 1 changes what a visitor's link must carry, and when
+ * what the domain serves now is unknown it may be Level 1, so that asks too.
  */
-export function planMove({ from, to }) {
+export function planMove({ from, to, domain = '' }) {
   const warnings = [];
   const same = from && from.contentHash === to.contentHash;
   if (from && levelNumber(from.level) === 1 && !same) {
@@ -132,9 +142,9 @@ export function planMove({ from, to }) {
       `The domain now serves ${from.id}, a Level 1 deploy. Links shared with its key (#key=…) will stop opening the site.`,
     );
   }
-  if (!from && levelNumber(to.level) === 1) {
+  if (!from) {
     warnings.push(
-      'Which deploy the domain serves now could not be read, so links shared for it may stop opening the site if it is Level 1.',
+      `Which deploy ${domain || 'the domain'} serves now could not be read. If it is Level 1, links shared with its key (#key=…) will stop opening the site.`,
     );
   }
   if (levelNumber(to.level) === 1 && !same) {

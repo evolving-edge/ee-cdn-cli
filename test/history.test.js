@@ -123,9 +123,11 @@ describe('planMove: what a Level 1 move breaks (#752)', () => {
     const to = { ...rec('dep_a', 1, false), contentHash: from.contentHash };
     assert.equal(planMove({ from, to }).confirm, false);
   });
-  it('an unknown current deploy is said, when moving to Level 1', () => {
+  it('an unknown current deploy may be Level 1, so it is said and asked, whatever the move is to', () => {
     assert.equal(planMove({ from: null, to: rec('dep_a', 1, false) }).confirm, true);
-    assert.equal(planMove({ from: null, to: rec('dep_a', 0, false) }).confirm, false);
+    const p = planMove({ from: null, to: rec('dep_a', 0, false), domain: 'blog.example.com' });
+    assert.equal(p.confirm, true);
+    assert.match(p.warnings[0], /blog\.example\.com serves now could not be read.*#key=/);
   });
 });
 
@@ -181,14 +183,38 @@ describe('ee-deploy rollback / promote / history (#752)', () => {
 
   it('promotes a deploy of a target', async () => {
     const calls = fakeControlPlane([
-      rec('dep_prev', 0, false, { domain: '', targetId: 'bc_1' }),
-      rec('dep_live', 0, true, { targetId: 'bc_1' }),
+      rec('dep_prev', 0, false, { domain: '', targetId: 'bc_1', promoteDomain: 'blog.example.com' }),
+      rec('dep_live', 0, true),
     ]);
     const { out, lines } = capture();
     const code = await runHistoryCommand('promote', ['dep_prev', '--control-plane', CP], { env, out, stdin: notTTY });
     assert.equal(code, 0, lines.error.join('\n'));
-    assert.ok(calls.some((c) => c.path === '/api/deploys' && c.query.targetId === 'bc_1'));
+    // What the target's domain serves is read by that domain, whatever made it.
+    assert.ok(calls.some((c) => c.path === '/api/deploys' && c.query.domain === 'blog.example.com'));
     assert.ok(calls.some((c) => c.method === 'POST' && c.path === '/api/deploys/dep_prev/promote'));
+  });
+
+  it('promotes when the deploy is live on another domain than its target\'s now', async () => {
+    // The target moved from old.example.com to blog.example.com; dep_x still
+    // serves old.example.com. That is not "nothing to do".
+    const calls = fakeControlPlane([
+      rec('dep_x', 0, true, { domain: 'old.example.com', targetId: 'bc_1', promoteDomain: 'blog.example.com' }),
+      rec('dep_now', 0, true),
+    ]);
+    const { out, lines } = capture();
+    const code = await runHistoryCommand('promote', ['dep_x', '--control-plane', CP], { env, out, stdin: notTTY });
+    assert.equal(code, 0, lines.error.join('\n'));
+    assert.ok(calls.some((c) => c.method === 'POST' && c.path === '/api/deploys/dep_x/promote'), 'did not promote');
+  });
+
+  it('stops in CI when what the domain serves now cannot be read, even moving to Level 0', async () => {
+    // No live record for the domain (an admin repointed it, say).
+    const calls = fakeControlPlane([rec('dep_a', 0, false), rec('dep_b', 0, false)]);
+    const { out, lines } = capture();
+    const code = await runHistoryCommand('rollback', ['dep_a', '--control-plane', CP], { env, out, stdin: notTTY });
+    assert.equal(code, 2);
+    assert.match(lines.error.join('\n'), /could not be read.*\n.*--yes/s);
+    assert.ok(!calls.some((c) => c.method === 'POST'));
   });
 
   it('lists the history with the live one marked', async () => {
