@@ -16,6 +16,7 @@ import { createRequire } from 'node:module';
 import { deploySite } from '../src/deploy.js';
 import { DEFAULT_CONTROL_PLANE, IMAGE_FORMATS, parseImageMaxWidth } from '../src/builder.js';
 import { detectOutputDir } from '../src/detect.js';
+import { HISTORY_COMMANDS, runHistoryCommand } from '../src/history-cli.js';
 
 const { version } = createRequire(import.meta.url)('../package.json');
 
@@ -24,6 +25,9 @@ ee-deploy — publish a directory to the Evolving Edge CDN
 
 USAGE
   ee-deploy [directory] --domain <host> [options]
+  ee-deploy history | rollback <deploy> | promote <deploy>
+                         Earlier deploys, and serving one again without
+                         rebuilding. \`ee-deploy rollback --help\` for more.
 
 REQUIRED
   --domain, -d <host>    Hostname the edge serves this workload as
@@ -95,6 +99,13 @@ function fail(message, { usage = false } = {}) {
   console.error(`ee-deploy: ${message}`);
   if (usage) console.error('\nRun `ee-deploy --help` for usage.');
   process.exit(2);
+}
+
+// history, rollback and promote (#752). A directory with one of these names
+// is deployed as ./history.
+const command = process.argv[2];
+if (HISTORY_COMMANDS.has(command)) {
+  process.exit(await runHistoryCommand(command, process.argv.slice(3)));
 }
 
 let parsed;

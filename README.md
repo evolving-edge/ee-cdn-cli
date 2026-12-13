@@ -110,7 +110,7 @@ For CI that has no Node of its own (Hugo, Zola, Jekyll, Pelican, mdBook, Sphinx,
   with:
     hugo-version: 'latest'
 - run: hugo --minify
-- uses: evolving-edge/deploy-action@v1.0.1
+- uses: evolving-edge/deploy-action@v1.0.2
   with:
     directory: public
     domain: blog.example.com
@@ -123,8 +123,8 @@ This step receives your deploy token and uploads to your domain, and the packagi
 
 - **`builder-version`:** the packaging tool's version. Without it, each run downloads the latest release.
 - **The Action,** by one of:
-  - **a commit SHA** (`@<sha> # v1.0.1`), the only reference that can't change;
-  - **an exact tag** such as `@v1.0.1`, which names one release, but a tag can be moved;
+  - **a commit SHA** (`@<sha> # v1.0.2`), the only reference that can't change;
+  - **an exact tag** such as `@v1.0.2`, which names one release, but a tag can be moved;
   - **`@v1`**, which picks up every 1.x release automatically, including the version of this package each release runs, without review.
 
   Never use `@main`.
@@ -322,8 +322,29 @@ It reads `EE_CDN_TOKEN` and `EE_CDN_PROJECT_ID` like `ee-deploy`. Use a project-
 Propagation takes up to about 90 seconds: the control-plane alias cache is 60s,
 the edge domain cache 30s, and the node heartbeat 30s.
 
-Deploys are content-addressed and immutable, so rolling back is repointing an
-alias — the previous bundle is still there.
+Each deploy prints its ID (`dep_…`). Deploys are content-addressed and
+immutable, so going back to one is a pointer move, not a rebuild.
+
+## Rolling back
+
+```sh
+ee-deploy history --domain blog.example.com   # * marks the deploy the domain serves
+ee-deploy rollback dep_2x7k…                    # serve an earlier deploy again
+ee-deploy promote  dep_9q4m…                    # serve a deploy on its target's domain (--build)
+```
+
+Nothing is built or uploaded. Gateways can serve the previous deploy for up to
+30 seconds afterwards. Each rollback and promote shows in the history as a
+deploy of its own. They read `EE_CDN_TOKEN` and `EE_CDN_PROJECT_ID` like a
+deploy, and need the same `workload:write` role.
+
+Level 1: moving the domain to other content breaks links shared with the key
+(`#key=…`) of what it served, and visitors need the key of the deploy moved to.
+`rollback` and `promote` say so and ask first; with no terminal to ask on (CI)
+they stop unless you pass `--yes`.
+
+A directory named `history`, `rollback` or `promote` is deployed as
+`./history`.
 
 ## Known CDN limitations
 

@@ -52,27 +52,27 @@ function markers(cwd) {
   const zolaConfig = (has('config.toml') && /\bbase_url\b/.test(read(join(cwd, 'config.toml')))) || has('zola.toml');
   const viteOnly = d.has('vite') && !['astro', 'nuxt', 'vitepress', '@sveltejs/kit', '@docusaurus/core'].some((x) => d.has(x));
   return [
-    { label: 'Astro', match: d.has('astro'), out: 'dist' },
+    { label: 'Astro', id: 'astro', match: d.has('astro'), out: 'dist' },
     {
-      label: 'Next.js',
+      label: 'Next.js', id: 'nextjs',
       match: d.has('next'),
       out: nextIsStaticExport(cwd) ? 'out' : null,
       refuse: "Next.js deploys here only as a static export: set output: 'export' in next.config, build, then deploy ./out",
     },
-    { label: 'Nuxt', match: d.has('nuxt'), out: '.output/public' },
-    { label: 'SvelteKit (adapter-static)', match: d.has('@sveltejs/adapter-static'), out: 'build' },
-    { label: 'Docusaurus', match: d.has('@docusaurus/core'), out: 'build' },
-    { label: 'VitePress', match: d.has('vitepress'), out: has('docs/.vitepress') ? 'docs/.vitepress/dist' : '.vitepress/dist' },
-    { label: 'Gatsby', match: d.has('gatsby'), out: 'public' },
-    { label: 'Hexo', match: d.has('hexo'), out: 'public' },
-    { label: 'Eleventy', match: d.has('@11ty/eleventy'), out: '_site' },
-    { label: 'Hugo', match: hugoConfig, out: 'public' },
-    { label: 'Jekyll', match: has('_config.yml') && /jekyll/.test(read(join(cwd, 'Gemfile'))), out: '_site' },
-    { label: 'MkDocs', match: has('mkdocs.yml'), out: 'site' },
-    { label: 'mdBook', match: has('book.toml'), out: 'book' },
-    { label: 'Sphinx', match: has('conf.py') && /sphinx/i.test(read(join(cwd, 'conf.py'))), out: '_build/html' },
-    { label: 'Zola', match: zolaConfig, out: 'public' },
-    { label: 'Vite', match: viteOnly, out: 'dist' },
+    { label: 'Nuxt', id: 'nuxt', match: d.has('nuxt'), out: '.output/public' },
+    { label: 'SvelteKit (adapter-static)', id: 'sveltekit', match: d.has('@sveltejs/adapter-static'), out: 'build' },
+    { label: 'Docusaurus', id: 'docusaurus', match: d.has('@docusaurus/core'), out: 'build' },
+    { label: 'VitePress', id: 'vitepress', match: d.has('vitepress'), out: has('docs/.vitepress') ? 'docs/.vitepress/dist' : '.vitepress/dist' },
+    { label: 'Gatsby', id: 'gatsby', match: d.has('gatsby'), out: 'public' },
+    { label: 'Hexo', id: 'hexo', match: d.has('hexo'), out: 'public' },
+    { label: 'Eleventy', id: 'eleventy', match: d.has('@11ty/eleventy'), out: '_site' },
+    { label: 'Hugo', id: 'hugo', match: hugoConfig, out: 'public' },
+    { label: 'Jekyll', id: 'jekyll', match: has('_config.yml') && /jekyll/.test(read(join(cwd, 'Gemfile'))), out: '_site' },
+    { label: 'MkDocs', id: 'mkdocs', match: has('mkdocs.yml'), out: 'site' },
+    { label: 'mdBook', id: 'mdbook', match: has('book.toml'), out: 'book' },
+    { label: 'Sphinx', id: 'sphinx', match: has('conf.py') && /sphinx/i.test(read(join(cwd, 'conf.py'))), out: '_build/html' },
+    { label: 'Zola', id: 'zola', match: zolaConfig, out: 'public' },
+    { label: 'Vite', id: 'vite', match: viteOnly, out: 'dist' },
   ];
 }
 
@@ -97,3 +97,41 @@ export function detectOutputDir(cwd = process.cwd()) {
   }
   return { dir, rel: m.out, label: m.label };
 }
+
+/**
+ * Which generator built the site, for the deploy request (#1216): a short id
+ * such as "hugo", or "unknown". Never throws and never refuses a deploy.
+ *
+ * The built site's own <meta name="generator"> comes first, as it describes
+ * what is actually being deployed (Hugo, Eleventy, Jekyll, Publii, Astro and
+ * others write one); then the project in cwd, when exactly one marker
+ * matches.
+ */
+export function detectGenerator({ cwd = process.cwd(), dir = null } = {}) {
+  if (dir) {
+    const meta = read(join(dir, 'index.html')).match(/<meta\s[^>]*name=["']generator["'][^>]*>/i)?.[0] ?? '';
+    const content = meta.match(/content=["']([^"']+)["']/i)?.[1] ?? '';
+    const id = GENERATOR_META.find(([re]) => re.test(content))?.[1];
+    if (id) return id;
+  }
+  const found = markers(cwd).filter((m) => m.match);
+  return found.length === 1 ? found[0].id : 'unknown';
+}
+
+/** The start of a generator meta tag's content, to the generator's id. */
+const GENERATOR_META = [
+  [/^Publii\b/i, 'publii'],
+  [/^Hugo\b/i, 'hugo'],
+  [/^Eleventy\b/i, 'eleventy'],
+  [/^Jekyll\b/i, 'jekyll'],
+  [/^Zola\b/i, 'zola'],
+  [/^Astro\b/i, 'astro'],
+  [/^Docusaurus\b/i, 'docusaurus'],
+  [/^VitePress\b/i, 'vitepress'],
+  [/^Gatsby\b/i, 'gatsby'],
+  [/^Hexo\b/i, 'hexo'],
+  [/^mkdocs\b/i, 'mkdocs'],
+  [/^Pelican\b/i, 'pelican'],
+  [/^Nikola\b/i, 'nikola'],
+  [/^WordPress\b/i, 'wordpress'],
+];

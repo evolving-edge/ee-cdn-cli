@@ -373,6 +373,7 @@ export default function eeCdn(options = {}) {
 
         await deploySite({
           dir: distPath,
+          generator: 'astro',
           domain: deploy.domain,
           name: deploy.name,
           level: deploy.level ?? 0,
