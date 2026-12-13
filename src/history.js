@@ -57,8 +57,12 @@ function hint(status, json) {
   }
 }
 
-function failure(action, status, json) {
-  return new Error(`${action} failed: ${status} ${json.error || `HTTP ${status}`}${hint(status, json)}`);
+function failure(action, status, json, { hints = true } = {}) {
+  // A move answers 404 and 409 for several causes (content no longer stored,
+  // a target gone, another deploy first), each explained in its error, so a
+  // hint chosen by status alone would mislead there.
+  const extra = hints || ![404, 409].includes(status) ? hint(status, json) : '';
+  return new Error(`${action} failed: ${status} ${json.error || `HTTP ${status}`}${extra}`);
 }
 
 /** One deploy record, with `live`. */
@@ -102,7 +106,7 @@ export async function moveDeploy({ controlPlane, token, id, action, projectId, o
   if (status === 409 && json.code === 'already_serving') {
     return { alreadyServing: true, domain: json.domain, toDeployId: id };
   }
-  if (status !== 200) throw failure(action === 'promote' ? 'Promoting' : 'Rolling back', status, json);
+  if (status !== 200) throw failure(action === 'promote' ? 'Promoting' : 'Rolling back', status, json, { hints: false });
   return json;
 }
 
@@ -127,6 +131,7 @@ export async function currentDeploy({ controlPlane, token, domain, projectId, or
 }
 
 const levelNumber = (level) => Number(String(level ?? '').replace('level', '')) || 0;
+const levelKnown = (level) => /^level[012]$/.test(String(level ?? ''));
 
 /**
  * What moving the domain from `from` (null when unknown) to `to` means for
@@ -140,6 +145,11 @@ export function planMove({ from, to, domain = '' }) {
   if (from && levelNumber(from.level) === 1 && !same) {
     warnings.push(
       `The domain now serves ${from.id}, a Level 1 deploy. Links shared with its key (#key=…) will stop opening the site.`,
+    );
+  }
+  if (!same && ((from && !levelKnown(from.level)) || !levelKnown(to.level))) {
+    warnings.push(
+      'A deploy in this move has no recorded level, so it may be Level 1: links shared with a key (#key=…) may stop opening the site.',
     );
   }
   if (!from) {

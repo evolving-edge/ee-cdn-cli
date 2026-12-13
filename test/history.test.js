@@ -98,6 +98,12 @@ describe('deploy history client (#752)', () => {
     assert.equal(post.query.ci, '1');
     assert.match(post.query.cliVersion, /^\d+\.\d+\.\d+/);
 
+    fakeControlPlane([], { moveStatus: 404, moveBody: { error: "this deploy's content is no longer stored" } });
+    await assert.rejects(
+      moveDeploy({ controlPlane: CP, token: 'tok', id: 'dep_a', action: 'rollback', env: {} }),
+      (err) => /no longer stored/.test(err.message) && !/ee-deploy history/.test(err.message),
+    );
+
     fakeControlPlane([], { moveStatus: 409, moveBody: { error: 'the domain already serves this deploy', code: 'already_serving', domain: 'blog.example.com' } });
     const again = await moveDeploy({ controlPlane: CP, token: 'tok', id: 'dep_a', action: 'rollback', env: {} });
     assert.equal(again.alreadyServing, true);
@@ -117,6 +123,10 @@ describe('planMove: what a Level 1 move breaks (#752)', () => {
     const p = planMove({ from: rec('dep_b', 0, true), to: rec('dep_a', 1, false) });
     assert.equal(p.confirm, true);
     assert.match(p.warnings.join('\n'), /dep_a is Level 1/);
+  });
+  it('a deploy with no recorded level may be Level 1, so it asks', () => {
+    assert.equal(planMove({ from: { ...rec('dep_b', 0, true), level: '' }, to: rec('dep_a', 0, false) }).confirm, true);
+    assert.equal(planMove({ from: rec('dep_b', 0, true), to: { ...rec('dep_a', 0, false), level: '' } }).confirm, true);
   });
   it('the same content at Level 1 breaks nothing', () => {
     const from = rec('dep_b', 1, true);
