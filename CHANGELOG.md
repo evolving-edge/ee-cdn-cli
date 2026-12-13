@@ -2,6 +2,25 @@
 
 Versions from 0.3.0 onward are written by [Changesets](https://github.com/changesets/changesets) from the changeset each pull request carries. The two entries below predate that and were reconstructed from the commit history, so they are less detailed than later ones will be.
 
+## 0.8.0
+
+### Minor Changes
+
+- e4a24e8: Roll back to an earlier deploy, or promote one, without rebuilding.
+  
+  ```sh
+  ee-deploy history --domain blog.example.com   # * marks the deploy the domain serves
+  ee-deploy rollback dep_2x7k…                    # serve an earlier deploy again
+  ee-deploy promote  dep_9q4m…                    # serve a deploy on its target's domain
+  ```
+  
+  - **Nothing is built or uploaded.** The domain is pointed at content that is already stored. Gateways can serve the previous deploy for up to 30 seconds afterwards.
+  - **Every deploy prints its ID** (`dep_…`), with the command that serves it again later.
+  - **Same token as a deploy.** These commands read `EE_CDN_TOKEN` and `EE_CDN_PROJECT_ID`, and need the `workload:write` role.
+  - **Level 1 sites:** moving the domain to other content breaks links shared with the key (`#key=…`). `rollback` and `promote` say so and ask first. With no terminal to ask on (CI), they stop unless you pass `--yes`.
+  - **Deploy details:** a deploy now tells the control plane the CLI version, the operating system, whether it runs in CI, and which site generator built the site (read from the site's `<meta name="generator">` or the project's files). It sends no file contents and no other environment.
+  - A directory named `history`, `rollback` or `promote` is deployed as `./history` (and so on).
+
 ## 0.7.0
 
 ### Minor Changes
