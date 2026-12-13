@@ -241,14 +241,17 @@ export async function deploySite({
       'heartbeat 30s). Confirm the binding actually took with:',
   );
   logger.info(`  curl -sS -o /dev/null -w '%{http_code}\\n' https://${domain}/`);
+  if (published.deployId) {
+    logger.info(`Deploy ${published.deployId}. To serve it again later: ee-deploy rollback ${published.deployId}`);
+  }
 
   if (!published.uploaded) {
     // The new package's secret and salt open nothing that is stored, so they
     // are not handed back; a Level 1 deploy returns the stored content's key.
     const { secret: _s, salt: _t, ...rest } = result;
-    return { ...rest, uploaded: false, alreadyStored: true, key: published.key ?? undefined };
+    return { ...rest, uploaded: false, alreadyStored: true, key: published.key ?? undefined, deployId: published.deployId ?? undefined };
   }
-  return { ...result, uploaded: true };
+  return { ...result, uploaded: true, deployId: published.deployId ?? undefined };
 }
 
 function resolveBuilderPath(p) {

@@ -322,8 +322,29 @@ It reads `EE_CDN_TOKEN` and `EE_CDN_PROJECT_ID` like `ee-deploy`. Use a project-
 Propagation takes up to about 90 seconds: the control-plane alias cache is 60s,
 the edge domain cache 30s, and the node heartbeat 30s.
 
-Deploys are content-addressed and immutable, so rolling back is repointing an
-alias — the previous bundle is still there.
+Each deploy prints its ID (`dep_…`). Deploys are content-addressed and
+immutable, so going back to one is a pointer move, not a rebuild.
+
+## Rolling back
+
+```sh
+ee-deploy history --domain blog.example.com   # * marks the deploy the domain serves
+ee-deploy rollback dep_2x7k…                    # serve an earlier deploy again
+ee-deploy promote  dep_9q4m…                    # serve a deploy on its target's domain (--build)
+```
+
+Nothing is built or uploaded. Gateways can serve the previous deploy for up to
+30 seconds afterwards. Each rollback and promote shows in the history as a
+deploy of its own. They read `EE_CDN_TOKEN` and `EE_CDN_PROJECT_ID` like a
+deploy, and need the same `workload:write` role.
+
+Level 1: moving the domain to other content breaks links shared with the key
+(`#key=…`) of what it served, and visitors need the key of the deploy moved to.
+`rollback` and `promote` say so and ask first; with no terminal to ask on (CI)
+they stop unless you pass `--yes`.
+
+A directory named `history`, `rollback` or `promote` is deployed as
+`./history`.
 
 ## Known CDN limitations
 
