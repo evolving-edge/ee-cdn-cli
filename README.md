@@ -110,7 +110,7 @@ For CI that has no Node of its own (Hugo, Zola, Jekyll, Pelican, mdBook, Sphinx,
   with:
     hugo-version: 'latest'
 - run: hugo --minify
-- uses: evolving-edge/deploy-action@v1.0.2
+- uses: evolving-edge/deploy-action@v1.0.3
   with:
     directory: public
     domain: blog.example.com
