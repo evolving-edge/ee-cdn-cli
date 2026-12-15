@@ -203,3 +203,30 @@ describe('ee-deploy', () => {
     }
   });
 });
+
+describe('a preview and a build ID', () => {
+  it('never sends the build, whose domain the control plane would bind', async () => {
+    const s = setup();
+    const cp = controlPlane({ previewAliasUrl: 'https://prlabel.trueedge.dev/' });
+    const log = recording();
+    await deploySite({
+      dir: s.dir, preview: { pr: '9' }, builderPath: s.bin, cacheDir: s.cache, token: 't', git: {},
+      metadata: { projectId: 'proj_a', buildId: 'build_1' }, logger: log,
+    });
+    const q = cp.upload().query;
+    assert.equal(q.has('buildId'), false);
+    assert.equal(q.has('domain'), false);
+    assert.equal(q.get('projectId'), 'proj_a');
+    assert.ok(log.lines.some((l) => l.includes('build ID is not sent')));
+  });
+
+  it('a deploy to a domain still sends it', async () => {
+    const s = setup();
+    const cp = controlPlane({});
+    await deploySite({
+      dir: s.dir, domain: 'x.com', builderPath: s.bin, cacheDir: s.cache, token: 't', git: {},
+      metadata: { buildId: 'build_1' }, logger: quiet,
+    });
+    assert.equal(cp.upload().query.get('buildId'), 'build_1');
+  });
+});

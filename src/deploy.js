@@ -209,6 +209,13 @@ export async function deploySite({
   for (const key of METADATA) {
     if (metadata[key]) params[key] = metadata[key];
   }
+  if (pv && params.buildId) {
+    // Given a build and no domain, the control plane fills in the build's
+    // domain and binds it: a preview would move the live site. So a preview
+    // never names its build (#754).
+    delete params.buildId;
+    logger.info('Preview: the build ID is not sent, since it would bind the build\'s domain.');
+  }
 
   // Content already stored at this level for this project is deployed as it
   // is stored, not uploaded again (#560): a rebuilt Level 1 or 2 package has
