@@ -268,3 +268,17 @@ describe('ee-deploy --site-domain', () => {
     assert.match(r.stderr, /--site-domain is for a preview/);
   });
 });
+
+describe('ee-deploy --quiet --dry-run on a preview', () => {
+  it('prints the hash and succeeds, as a dry run uploads nothing', () => {
+    const d = mkdtempSync(join(scratch, 'dry-'));
+    mkdirSync(join(d, 'site'));
+    writeFileSync(join(d, 'site', 'index.html'), '<h1>hi</h1>');
+    const fake = join(d, 'fake-ee-builder');
+    writeFileSync(fake, `#!/bin/sh\nout=""\nwhile [ $# -gt 0 ]; do [ "$1" = "-out" ] && out="$2"; shift; done\n[ -n "$out" ] && printf 'bytes' > "$out"\necho "Content hash: ${HASH}"\necho "Files: 1"\n`, { mode: 0o755 });
+    const bin = fileURLToPath(new URL('../bin/ee-deploy.js', import.meta.url));
+    const r = spawnSync(process.execPath, [bin, join(d, 'site'), '--pr', '3', '--dry-run', '-q', '--builder', fake, '--cache-dir', join(d, 'c')], { encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout.trim(), HASH);
+  });
+});

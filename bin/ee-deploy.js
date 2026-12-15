@@ -273,7 +273,8 @@ try {
   // with no address prints nothing and fails, so a script never posts a hash
   // as a link.
   if (opts.quiet) {
-    if (!preview) console.log(result.hash);
+    // A dry run uploads nothing and so has no address: the hash, as always.
+    if (!preview || opts['dry-run']) console.log(result.hash);
     else if (result.previewAliasUrl ?? result.previewUrl) console.log(result.previewAliasUrl ?? result.previewUrl);
     else {
       console.error('ee-deploy: the deploy was stored, but the control plane returned no preview address.');
