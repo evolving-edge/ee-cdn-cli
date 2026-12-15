@@ -12,7 +12,7 @@
  * would rather fix them once than twice.
  */
 import { ensurePragmas } from './pragmas.js';
-import { existsSync, mkdirSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
@@ -104,15 +104,15 @@ export async function deploySite({
   imageMaxWidth = null,
   key = null,
   generator = null,
+  preview = null,
+  git = gitContext(),
   logger = console,
 }) {
   const src = isAbsolute(dir) ? dir : resolve(process.cwd(), dir);
   if (!existsSync(src) || !statSync(src).isDirectory()) {
     throw new Error(`Not a directory: ${src}`);
   }
-  if (!domain) {
-    throw new Error('A domain is required — it is what the edge serves this workload as.');
-  }
+  const pv = previewOptions({ domain, preview });
   // Checked before anything is downloaded or packaged.
   const imgs = imageOptions({ images, imageHosts, imageReport, imageMaxWidth });
 
@@ -195,11 +195,16 @@ export async function deploySite({
   }
 
   const params = {
-    domain,
+    domain, // never set on a preview: previewOptions refuses it
     encryptionLevel: `level${level}`,
     fileCount: result.fileCount,
     name: name ?? domain,
     ...deployContext({ dir: src, generator }),
+    ...previewParams(pv),
+    // The deploy record's commit and branch, when the run knows them. A
+    // branch preview names its branch, whatever the checkout says.
+    commit: git.commit,
+    branch: pv?.branch ?? git.branch,
   };
   for (const key of METADATA) {
     if (metadata[key]) params[key] = metadata[key];
@@ -230,6 +235,20 @@ export async function deploySite({
     rmSync(out, { force: true });
   }
 
+  if (pv) {
+    // A preview moves no domain: say where it is, not that anything is live.
+    logger.info(`Preview deploy${published.deployId ? ` ${published.deployId}` : ''} stored. No domain was changed.`);
+    if (published.previewAliasUrl) {
+      logger.info(`Preview for ${pv.branch ? `branch ${pv.branch}` : `pull request #${pv.pr}`}: ${published.previewAliasUrl}`);
+    }
+    if (published.previewUrl) logger.info(`Preview of this deploy: ${published.previewUrl}`);
+    if (!published.previewUrl && !published.previewAliasUrl) {
+      logger.warn('The control plane returned no preview address: previews may not be turned on for it.');
+    }
+    logger.info('Previews are for members of the project: sign in to the portal to open them.');
+    return finish(result, published);
+  }
+
   // Deliberately not "Deployed". The upload is confirmed — the domain binding
   // is not. handleWorkloadStoreRaw treats PutDomainMapping as non-fatal (it
   // logs and returns 200 regardless) and reports nothing about it in the
@@ -244,14 +263,83 @@ export async function deploySite({
   if (published.deployId) {
     logger.info(`Deploy ${published.deployId}. To serve it again later: ee-deploy rollback ${published.deployId}`);
   }
+  if (published.previewUrl) logger.info(`Preview of this deploy: ${published.previewUrl}`);
+  return finish(result, published);
+}
 
+/** The result deploySite returns, from the package and what publishing said. */
+function finish(result, published) {
+  const addresses = {
+    deployId: published.deployId ?? undefined,
+    previewUrl: published.previewUrl ?? undefined,
+    previewAliasUrl: published.previewAliasUrl ?? undefined,
+  };
   if (!published.uploaded) {
     // The new package's secret and salt open nothing that is stored, so they
     // are not handed back; a Level 1 deploy returns the stored content's key.
     const { secret: _s, salt: _t, ...rest } = result;
-    return { ...rest, uploaded: false, alreadyStored: true, key: published.key ?? undefined, deployId: published.deployId ?? undefined };
+    return { ...rest, uploaded: false, alreadyStored: true, key: published.key ?? undefined, ...addresses };
   }
-  return { ...result, uploaded: true, deployId: published.deployId ?? undefined };
+  return { ...result, uploaded: true, ...addresses };
+}
+
+/**
+ * A preview deploy's options (#754), checked: null for a deploy to a domain.
+ * `preview` is true for a deploy-only preview, or { branch } or { pr } for a
+ * branch's or pull request's address, which never points at production, so
+ * it can't be combined with a domain.
+ */
+export function previewOptions({ domain = null, preview = null } = {}) {
+  if (!preview) {
+    if (!domain) throw new Error('A domain is required — it is what the edge serves this workload as. For a preview, use --preview, --branch or --pr.');
+    return null;
+  }
+  if (domain) throw new Error('A preview deploy changes no domain: drop --domain, or drop --preview, --branch and --pr.');
+  const { branch = null, pr = null } = preview === true ? {} : preview;
+  if (branch != null && pr != null) throw new Error('Name a branch or a pull request, not both.');
+  if (branch != null) {
+    // The control plane's rule: at most 255 bytes of UTF-8, no control characters.
+    if (typeof branch !== 'string' || branch === '' || Buffer.byteLength(branch) > 255 || /[\u0000-\u001f\u007f]/.test(branch)) {
+      throw new Error(`Not a branch name: ${JSON.stringify(branch)}`);
+    }
+    return { branch };
+  }
+  if (pr != null) {
+    const s = String(pr);
+    if (!/^[1-9][0-9]{0,9}$/.test(s)) throw new Error(`A pull request is a number (got ${JSON.stringify(s)})`);
+    return { pr: s };
+  }
+  return {};
+}
+
+function previewParams(pv) {
+  if (!pv) return {};
+  if (pv.branch) return { previewBranch: pv.branch };
+  if (pv.pr) return { previewPr: pv.pr };
+  return {};
+}
+
+/**
+ * The commit and branch of this run, for the deploy record, from what GitHub
+ * Actions sets; nothing elsewhere. No git command is run. On a pull request
+ * GITHUB_SHA is GitHub's temporary merge commit, so the head commit is read
+ * from the event payload instead.
+ */
+export function gitContext(env = process.env, readEvent = (p) => JSON.parse(readFileSync(p, 'utf8'))) {
+  if (!env.GITHUB_ACTIONS) return { commit: undefined, branch: undefined };
+  let sha = env.GITHUB_SHA;
+  if ((env.GITHUB_EVENT_NAME ?? '').startsWith('pull_request') && env.GITHUB_EVENT_PATH) {
+    try {
+      sha = readEvent(env.GITHUB_EVENT_PATH)?.pull_request?.head?.sha;
+    } catch {
+      sha = undefined;
+    }
+  }
+  const commit = /^[0-9a-f]{40}$/i.test(sha ?? '') ? sha.toLowerCase() : undefined;
+  // On a pull request GITHUB_REF_NAME is "<n>/merge"; the head branch is
+  // GITHUB_HEAD_REF. On a push it is the branch, when the ref is a branch.
+  const branch = env.GITHUB_HEAD_REF || (env.GITHUB_REF_TYPE === 'branch' ? env.GITHUB_REF_NAME : undefined) || undefined;
+  return { commit, branch };
 }
 
 function resolveBuilderPath(p) {

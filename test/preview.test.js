@@ -1,0 +1,205 @@
+/**
+ * Preview deploys (#754): `ee-deploy --preview`, `--branch` and `--pr` store
+ * and record a deploy without changing any domain, and print its addresses.
+ */
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { after, afterEach, describe, it } from 'node:test';
+
+import { deploySite, gitContext, previewOptions } from '../src/deploy.js';
+import { deployAddresses } from '../src/upload.js';
+
+const HASH = 'a'.repeat(64);
+const SHA = 'b'.repeat(40);
+const HEAD = 'c'.repeat(40);
+const scratch = mkdtempSync(join(tmpdir(), 'ee-preview-test-'));
+after(() => rmSync(scratch, { recursive: true, force: true }));
+let n = 0;
+
+const realFetch = globalThis.fetch;
+afterEach(() => {
+  globalThis.fetch = realFetch;
+});
+
+/** A site, and a stand-in ee-builder that records its arguments. */
+function setup() {
+  const d = join(scratch, `t-${n++}`);
+  mkdirSync(join(d, 'site'), { recursive: true });
+  writeFileSync(join(d, 'site', 'index.html'), '<h1>hi</h1>');
+  const bin = join(d, 'fake-ee-builder');
+  writeFileSync(
+    bin,
+    `#!/bin/sh\necho "$@" > "${join(d, 'args.txt')}"\nout=""\nwhile [ $# -gt 0 ]; do [ "$1" = "-out" ] && out="$2"; shift; done\n` +
+      `[ -n "$out" ] && printf 'bytes' > "$out"\necho "Content hash: ${HASH}"\necho "Files: 1"\n`,
+    { mode: 0o755 },
+  );
+  return { dir: join(d, 'site'), bin, cache: join(d, 'cache') };
+}
+
+/** A control plane that records each request and answers a deploy with addresses. */
+function controlPlane(answer = {}) {
+  const calls = [];
+  globalThis.fetch = async (url, opts = {}) => {
+    const u = new URL(String(url));
+    const reply = (code, body) => ({
+      ok: code >= 200 && code < 300,
+      status: code,
+      statusText: 'OK',
+      text: async () => JSON.stringify(body),
+    });
+    if (u.pathname.endsWith('/api/limits')) return reply(404, {});
+    calls.push({ path: u.pathname, query: u.searchParams, method: opts.method ?? 'GET' });
+    if (u.pathname.endsWith('/status')) return reply(200, { hash: HASH, stored: false });
+    if (u.pathname.endsWith('/store-raw')) return reply(200, { deployId: 'dep_x', ...answer });
+    return reply(404, {});
+  };
+  return { calls, upload: () => calls.find((c) => c.path.endsWith('/store-raw')) };
+}
+
+const quiet = { info() {}, warn() {} };
+const recording = () => {
+  const lines = [];
+  return { lines, info: (m) => lines.push(m), warn: (m) => lines.push(m) };
+};
+
+describe('a preview deploy', () => {
+  it('sends no domain, names the pull request, and returns its addresses', async () => {
+    const s = setup();
+    const cp = controlPlane({
+      previewUrl: 'https://deplabel.trueedge.dev/',
+      previewAliasUrl: 'https://prlabel.trueedge.dev/',
+    });
+    const log = recording();
+    const r = await deploySite({
+      dir: s.dir, preview: { pr: '42' }, builderPath: s.bin, cacheDir: s.cache, token: 't',
+      git: { commit: HEAD, branch: 'feature' }, logger: log,
+    });
+    const q = cp.upload().query;
+    assert.equal(q.has('domain'), false, 'a preview leaves the domain unchanged');
+    assert.equal(q.has('name'), false);
+    assert.equal(q.get('previewPr'), '42');
+    assert.equal(q.get('commit'), HEAD);
+    assert.equal(q.get('branch'), 'feature');
+    assert.equal(r.previewUrl, 'https://deplabel.trueedge.dev/');
+    assert.equal(r.previewAliasUrl, 'https://prlabel.trueedge.dev/');
+    assert.ok(log.lines.some((l) => l.includes('pull request #42: https://prlabel.trueedge.dev/')));
+    assert.ok(log.lines.some((l) => l.includes('No domain was changed')));
+    assert.ok(!log.lines.some((l) => l.includes('domain binding')), 'says nothing about a binding');
+  });
+
+  it('a branch preview names its branch, whatever the checkout says', async () => {
+    const s = setup();
+    const cp = controlPlane({ previewAliasUrl: 'https://brlabel.trueedge.dev/' });
+    await deploySite({
+      dir: s.dir, preview: { branch: 'feature/nav' }, builderPath: s.bin, cacheDir: s.cache, token: 't',
+      git: { commit: undefined, branch: 'main' }, logger: quiet,
+    });
+    const q = cp.upload().query;
+    assert.equal(q.get('previewBranch'), 'feature/nav');
+    assert.equal(q.get('branch'), 'feature/nav');
+    assert.equal(q.has('previewPr') || q.has('domain') || q.has('commit'), false);
+  });
+
+  it('a deploy-only preview names no branch or pull request', async () => {
+    const s = setup();
+    const cp = controlPlane({ previewUrl: 'https://deplabel.trueedge.dev/' });
+    const log = recording();
+    const r = await deploySite({ dir: s.dir, preview: true, builderPath: s.bin, cacheDir: s.cache, token: 't', git: {}, logger: log });
+    const q = cp.upload().query;
+    assert.equal(q.has('domain') || q.has('previewBranch') || q.has('previewPr'), false);
+    assert.equal(r.previewUrl, 'https://deplabel.trueedge.dev/');
+    assert.equal(r.previewAliasUrl, undefined);
+  });
+
+  it('warns when the control plane returns no preview address', async () => {
+    const s = setup();
+    controlPlane({});
+    const log = recording();
+    await deploySite({ dir: s.dir, preview: true, builderPath: s.bin, cacheDir: s.cache, token: 't', git: {}, logger: log });
+    assert.ok(log.lines.some((l) => l.includes('returned no preview address')));
+  });
+
+  it('a deploy to a domain still sends it, and prints its own preview', async () => {
+    const s = setup();
+    const cp = controlPlane({ previewUrl: 'https://deplabel.trueedge.dev/' });
+    const log = recording();
+    await deploySite({ dir: s.dir, domain: 'blog.example.com', builderPath: s.bin, cacheDir: s.cache, token: 't', git: {}, logger: log });
+    const q = cp.upload().query;
+    assert.equal(q.get('domain'), 'blog.example.com');
+    assert.equal(q.get('name'), 'blog.example.com');
+    assert.ok(log.lines.some((l) => l.includes('Preview of this deploy: https://deplabel.trueedge.dev/')));
+  });
+});
+
+describe('preview options', () => {
+  it('needs a domain or a preview, and not both', () => {
+    assert.throws(() => previewOptions({}), /domain is required/);
+    assert.throws(() => previewOptions({ domain: 'x.com', preview: true }), /changes no domain/);
+    assert.throws(() => previewOptions({ domain: 'x.com', preview: { pr: '1' } }), /changes no domain/);
+    assert.equal(previewOptions({ domain: 'x.com' }), null);
+  });
+
+  it('checks branch and pull request as the control plane does', () => {
+    assert.deepEqual(previewOptions({ preview: { pr: 7 } }), { pr: '7' });
+    for (const bad of ['0', '07', '-1', '1.5', 'abc', '12345678901', '']) {
+      assert.throws(() => previewOptions({ preview: { pr: bad } }), /number/, bad);
+    }
+    assert.deepEqual(previewOptions({ preview: { branch: 'feature/é' } }), { branch: 'feature/é' });
+    assert.throws(() => previewOptions({ preview: { branch: '' } }), /branch/);
+    assert.throws(() => previewOptions({ preview: { branch: 'a\nb' } }), /branch/);
+    assert.throws(() => previewOptions({ preview: { branch: 'x'.repeat(256) } }), /branch/);
+    assert.throws(() => previewOptions({ preview: { branch: 'a', pr: '1' } }), /not both/);
+  });
+});
+
+describe('the commit and branch a run records', () => {
+  it('reads GitHub Actions, and nothing elsewhere', () => {
+    assert.deepEqual(gitContext({}), { commit: undefined, branch: undefined });
+    assert.deepEqual(
+      gitContext({ GITHUB_ACTIONS: 'true', GITHUB_SHA: SHA.toUpperCase(), GITHUB_REF_TYPE: 'branch', GITHUB_REF_NAME: 'main' }),
+      { commit: SHA, branch: 'main' },
+    );
+    // A tag is not a branch.
+    assert.equal(gitContext({ GITHUB_ACTIONS: 'true', GITHUB_REF_TYPE: 'tag', GITHUB_REF_NAME: 'v1' }).branch, undefined);
+  });
+
+  it('on a pull request, uses the head commit and branch, not the merge commit', () => {
+    const env = {
+      GITHUB_ACTIONS: 'true', GITHUB_EVENT_NAME: 'pull_request', GITHUB_EVENT_PATH: '/event.json',
+      GITHUB_SHA: SHA, GITHUB_HEAD_REF: 'feature', GITHUB_REF_NAME: '42/merge', GITHUB_REF_TYPE: 'branch',
+    };
+    assert.deepEqual(gitContext(env, () => ({ pull_request: { head: { sha: HEAD } } })), { commit: HEAD, branch: 'feature' });
+    assert.equal(gitContext(env, () => { throw new Error('unreadable'); }).commit, undefined);
+  });
+});
+
+describe('deploy addresses from a response', () => {
+  it('keeps only https addresses', () => {
+    assert.deepEqual(deployAddresses({ deployId: 'dep_1', previewUrl: 'https://a.trueedge.dev/', previewAliasUrl: 'javascript:x' }),
+      { deployId: 'dep_1', previewUrl: 'https://a.trueedge.dev/', previewAliasUrl: null });
+    assert.deepEqual(deployAddresses(null), { deployId: null, previewUrl: null, previewAliasUrl: null });
+  });
+});
+
+describe('ee-deploy', () => {
+  const bin = fileURLToPath(new URL('../bin/ee-deploy.js', import.meta.url));
+  const run = (...args) => spawnSync(process.execPath, [bin, scratch, ...args], { encoding: 'utf8', env: { ...process.env, EE_CDN_TOKEN: 't' } });
+
+  it('refuses --domain with a preview, both --branch and --pr, and no destination', () => {
+    for (const [args, msg] of [
+      [['--domain', 'x.com', '--pr', '1'], /changes no domain/],
+      [['--domain', 'x.com', '--preview'], /changes no domain/],
+      [['--branch', 'a', '--pr', '1'], /one or the other/],
+      [[], /--domain is required/],
+      [['--pr', '01'], /number/],
+    ]) {
+      const r = run(...args);
+      assert.equal(r.status, 2, args.join(' '));
+      assert.match(r.stderr, msg, args.join(' '));
+    }
+  });
+});
