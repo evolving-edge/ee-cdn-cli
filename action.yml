@@ -20,8 +20,11 @@ inputs:
     required: false
     default: '.'
   domain:
-    description: 'Hostname the edge serves this workload as.'
-    required: true
+    description: >-
+      Hostname the edge serves this workload as. Required, except for a
+      pull-request preview, which never changes the domain; there it is used
+      only to package the site as it will be published.
+    required: false
   token:
     description: 'Deploy token (portal -> Workload -> Deploy Tokens). Pass from a secret.'
     required: false
@@ -77,11 +80,34 @@ inputs:
     description: 'Package the site but do not upload it. No token is needed.'
     required: false
     default: 'false'
+  preview:
+    description: >-
+      "auto": on a pull_request or pull_request_target event, deploy a
+      preview of the pull request at its own address, which follows its
+      later pushes, and leave the domain untouched. Any other event deploys
+      to the domain. "false": always deploy to the domain.
+    required: false
+    default: 'auto'
+  comment:
+    description: >-
+      On a preview, post the address as one comment on the pull request,
+      updated on each push. Needs "pull-requests: write" for github-token.
+    required: false
+    default: 'true'
+  github-token:
+    description: 'Token used to write the pull-request comment.'
+    required: false
+    default: ${{ github.token }}
 
 outputs:
   url:
-    description: 'The deployed site URL. Empty on a dry run.'
+    description: 'The deployed site URL. Empty on a dry run and on a preview.'
     value: ${{ steps.deploy.outputs.url }}
+  preview-url:
+    description: >-
+      The pull request's preview address. Empty unless this run deployed a
+      preview.
+    value: ${{ steps.deploy.outputs.preview-url }}
 
 runs:
   using: 'composite'
@@ -127,6 +153,11 @@ runs:
         DEPLOY_IMAGE_MAX_WIDTH: ${{ inputs.image-max-width }}
         DEPLOY_BUILDER_VERSION: ${{ inputs.builder-version }}
         DEPLOY_DRY_RUN: ${{ inputs.dry-run }}
+        DEPLOY_PREVIEW: ${{ inputs.preview }}
+        EVENT_NAME: ${{ github.event_name }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        REPOSITORY: ${{ github.repository }}
         ACTION_PATH: ${{ github.action_path }}
       run: |
         # Exactly "0" or "2", compared as text and passed to nothing else.
@@ -139,7 +170,37 @@ runs:
             exit 1
             ;;
         esac
-        args=("--domain=$DEPLOY_DOMAIN" "--level=$DEPLOY_LEVEL")
+        case "$DEPLOY_PREVIEW" in
+          auto|false) ;;
+          *) echo "::error::preview must be auto or false."; exit 1 ;;
+        esac
+        is_preview=false
+        if [ "$DEPLOY_PREVIEW" = auto ]; then
+          case "$EVENT_NAME" in pull_request|pull_request_target) is_preview=true ;; esac
+        fi
+        if [ "$is_preview" = true ]; then
+          if ! [[ "$PR_NUMBER" =~ ^[1-9][0-9]{0,9}$ ]]; then
+            echo "::error::This $EVENT_NAME event names no pull request number, so there is nothing to preview."
+            exit 1
+          fi
+          if [ "$DEPLOY_LEVEL" = 2 ]; then
+            echo "::error::Previews of Level 2 sites can't be opened yet, so none is deployed. To skip this step on pull requests, add: if: github.event_name != 'pull_request'"
+            exit 1
+          fi
+          # GitHub gives a workflow run for a fork's pull request no secrets.
+          if [ -z "$EE_CDN_TOKEN" ] && [ "$DEPLOY_DRY_RUN" != "true" ] && [ "$PR_HEAD_REPO" != "$REPOSITORY" ]; then
+            echo "::notice::No preview: this pull request comes from a fork, and GitHub gives its workflow runs no secrets, so there is no deploy token."
+            exit 0
+          fi
+          args=("--pr=$PR_NUMBER" "--level=$DEPLOY_LEVEL")
+          [ -n "$DEPLOY_DOMAIN" ] && args+=("--site-domain=$DEPLOY_DOMAIN")
+        else
+          if [ -z "$DEPLOY_DOMAIN" ]; then
+            echo "::error::domain is required, except for a pull-request preview."
+            exit 1
+          fi
+          args=("--domain=$DEPLOY_DOMAIN" "--level=$DEPLOY_LEVEL")
+        fi
         [ -n "$DEPLOY_NAME" ] && args+=("--name=$DEPLOY_NAME")
         [ "$DEPLOY_TRAILING_SLASH" = "true" ] && args+=(--trailing-slash)
         [ "$DEPLOY_CLEAN_URLS" = "true" ] && args+=(--clean-urls)
@@ -155,7 +216,33 @@ runs:
         [ -n "$DEPLOY_DIRECTORY" ] && args+=(-- "$DEPLOY_DIRECTORY")
         # Every value is joined to its flag with "=" and the directory follows "--", so
         # an input that starts with "-" is always data, never an option.
-        node "$ACTION_PATH/bin/ee-deploy.js" "${args[@]}"
-        if [ "$DEPLOY_DRY_RUN" != "true" ]; then
-          echo "url=https://$DEPLOY_DOMAIN" >> "$GITHUB_OUTPUT"
+        if [ "$is_preview" != true ]; then
+          node "$ACTION_PATH/bin/ee-deploy.js" "${args[@]}"
+          if [ "$DEPLOY_DRY_RUN" != "true" ]; then
+            echo "url=https://$DEPLOY_DOMAIN" >> "$GITHUB_OUTPUT"
+          fi
+        elif [ "$DEPLOY_DRY_RUN" = "true" ]; then
+          node "$ACTION_PATH/bin/ee-deploy.js" "${args[@]}"
+        else
+          # Quiet, a pull-request preview prints only the pull request's own
+          # address, and fails, printing nothing, when the control plane made
+          # none: a link that wouldn't follow later pushes is never posted.
+          address=$(node "$ACTION_PATH/bin/ee-deploy.js" --quiet "${args[@]}")
+          if ! [[ "$address" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?/[^[:space:]]*$ ]]; then
+            echo "::error::ee-deploy returned no usable preview address."
+            exit 1
+          fi
+          echo "Preview of pull request #$PR_NUMBER: $address"
+          echo "preview-url=$address" >> "$GITHUB_OUTPUT"
         fi
+
+    - name: Comment on the pull request
+      if: steps.deploy.outputs.preview-url != '' && inputs.comment == 'true'
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        PREVIEW_URL: ${{ steps.deploy.outputs.preview-url }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: node "$ACTION_PATH/src/github-comment.js"

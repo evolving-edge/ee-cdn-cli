@@ -144,7 +144,30 @@ Every input is described in the Action's [README](https://github.com/evolving-ed
 - **`image-hosts`**: the CLI's repeatable `--image-host`, as one input separated by spaces, commas or new lines.
 - **`image-max-width`**: the CLI's `--image-max-width`. It changes the image files that are deployed (see "Resizing images"); leave it empty to change nothing.
 - **`level`**: 0 or 2. Level 1 is refused, because its key is made for each build and must reach only the browser; a CI run has no safe place to give it to you.
-- **`url`** (output): `https://<domain>`, once the upload is accepted. Empty on a dry run.
+- **`url`** (output): `https://<domain>`, once the upload is accepted. Empty on a dry run and on a preview.
+
+### Pull-request previews
+
+Previews need an Action release newer than v1.0.3. Run the same workflow on pull requests, and each pull request is deployed as a preview (see "Previews" below) instead of to the domain:
+
+```yaml
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+  pull-requests: write   # for the preview comment
+```
+
+- **On `pull_request` and `pull_request_target`**, the action deploys with `--pr <number>`. The domain is left untouched; if `domain` is set, it is used only to package the site as it will be published. Every other event, such as a push to `main`, deploys to the domain as before.
+- **`preview-url`** (output): the pull request's address. It stays the same and follows every later push.
+- **One comment** on the pull request carries the address. Later pushes update that comment instead of adding another. It needs `pull-requests: write`; without it the deploy still succeeds, with a warning. Set `comment: false` to skip it.
+- **The step fails** if the control plane makes no address for the pull request, which happens when the token isn't the project's own deploy token or `project` is missing. A link that wouldn't follow later pushes is never posted.
+- **Pull requests from forks** get no preview: GitHub gives their workflow runs no secrets, so there is no deploy token. The step skips with a notice.
+- **Level 2 sites** can't be previewed yet, and the step fails on a pull request. Skip the step there with `if: github.event_name != 'pull_request'`.
+- **`preview: false`** turns previews off: every event deploys to the domain, as before.
 
 **Node.** If the runner's Node is 22.12 or later, the action uses it and changes nothing. Otherwise it installs Node 22.12 with `actions/setup-node`, and that Node stays first on `PATH` for the rest of the job. If a later step needs a different Node, set it up after this action.
 
