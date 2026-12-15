@@ -28,6 +28,12 @@ const PASSTHROUGH = [
   'fileCount',
   // What the control plane's deploy events report (#1216): this CLI's
   // version, the OS, whether it runs in CI, and the detected generator.
+  // A preview deploy's branch or pull request (#754), and the commit and
+  // branch the deploy record keeps (#751).
+  'previewBranch',
+  'previewPr',
+  'commit',
+  'branch',
   'cliVersion',
   'os',
   'ci',
@@ -460,9 +466,9 @@ export async function deployStoredWorkload({ hash, controlPlane, token, params =
 
 /**
  * Publish a packaged workload: deploy the stored one when decideStored says
- * so, else upload the package. Returns { uploaded, key, deployId }, key being
- * the stored workload's Level 1 key on a deploy without upload, and deployId
- * the deploy's record (#751), null from a control plane that keeps none.
+ * so, else upload the package. Returns { uploaded, key, deployId, previewUrl,
+ * previewAliasUrl }, key being the stored workload's Level 1 key on a deploy
+ * without upload, and the rest from deployAddresses.
  */
 export async function publishWorkload({
   filePath,
@@ -480,13 +486,27 @@ export async function publishWorkload({
   const decision = decideStored(status, level, keys);
   if (decision.useStored) {
     const body = await deployStoredWorkload({ hash, controlPlane, token, params, logger });
-    return { uploaded: false, key: decision.key ?? null, deployId: body?.deployId || null };
+    return { uploaded: false, key: decision.key ?? null, ...deployAddresses(body) };
   }
   // Runs once the upload is chosen and before any bytes are sent, so a
   // caller can keep this package's key even if the upload's response is lost.
   if (beforeUpload) beforeUpload();
   const body = await storeWorkload({ filePath, hash, controlPlane, token, params, secret, logger });
-  return { uploaded: true, key: null, deployId: body?.deployId || null };
+  return { uploaded: true, key: null, ...deployAddresses(body) };
+}
+
+/**
+ * The deploy's record and its preview addresses from a deploy response: the
+ * deploy's own (#753) and its branch's or pull request's (#754). Each is null
+ * from a control plane that has none.
+ */
+export function deployAddresses(body) {
+  const url = (v) => (typeof v === 'string' && /^https:\/\/[^\s]+$/.test(v) ? v : null);
+  return {
+    deployId: body?.deployId || null,
+    previewUrl: url(body?.previewUrl),
+    previewAliasUrl: url(body?.previewAliasUrl),
+  };
 }
 
 /** Turn the failure modes we know about into something actionable. */

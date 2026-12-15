@@ -6,6 +6,7 @@
  * Hugo, Eleventy, Jekyll, Zola, Publii, hand-written HTML — comes through here:
  *
  *   ee-deploy ./public --domain blog.example.com --project proj_abc
+ *   ee-deploy ./public --pr 42 --project proj_abc      (a preview; no domain moves)
  *
  * Publii specifically: set deployment to "Manual", which writes the site to a
  * folder, then point this at that folder.
@@ -13,7 +14,7 @@
 import { parseArgs } from 'node:util';
 import { createRequire } from 'node:module';
 
-import { deploySite } from '../src/deploy.js';
+import { deploySite, previewOptions } from '../src/deploy.js';
 import { DEFAULT_CONTROL_PLANE, IMAGE_FORMATS, parseImageMaxWidth } from '../src/builder.js';
 import { detectOutputDir } from '../src/detect.js';
 import { HISTORY_COMMANDS, runHistoryCommand } from '../src/history-cli.js';
@@ -25,12 +26,22 @@ ee-deploy — publish a directory to the Evolving Edge CDN
 
 USAGE
   ee-deploy [directory] --domain <host> [options]
+  ee-deploy [directory] --preview | --branch <name> | --pr <number> [options]
   ee-deploy history | rollback <deploy> | promote <deploy>
                          Earlier deploys, and serving one again without
                          rebuilding. \`ee-deploy rollback --help\` for more.
 
-REQUIRED
+WHERE IT GOES (one of)
   --domain, -d <host>    Hostname the edge serves this workload as
+  --preview              Store and record the deploy without changing any
+                         domain, and print its preview address. Previews open
+                         for members of the project, after signing in.
+  --branch <name>        A preview at the branch's own address, which moves to
+                         the newest deploy of that branch. Implies --preview
+  --pr <number>          The same for a pull request. Implies --preview
+  --site-domain <host>   A preview's production host, used only to package it
+                         as a deploy to that domain would be (with --images,
+                         absolute URLs on it are converted). Never bound.
 
 DIRECTORY
   [directory]            Built site to publish (e.g. ./public, ./dist, ./_site).
@@ -45,6 +56,8 @@ OPTIONS
   --project <id>         Project ID (proj_…). Required if your token is
                          project-scoped, which it should be.
   --name <name>          Workload name. Defaults to the domain.
+                         In GitHub Actions the deploy also records its commit
+                         and branch, from what Actions sets.
   --level <0|1|2>        Encryption level. Default 0 (public static site).
   --key <key>            Level 1 only: the key from this content's first deploy
                          (the value after #key=). When the content is already
@@ -91,6 +104,8 @@ ENVIRONMENT
 EXAMPLES
   ee-deploy ./public --domain blog.example.com --project proj_abc
   ee-deploy ./_site  --domain example.com --dry-run
+  ee-deploy ./public --pr 42 --project proj_abc
+  ee-deploy ./public --branch feature/new-nav --project proj_abc
   ee-deploy ./output --domain blog.example.com --images webp --image-host www.example.com
   ee-deploy ./output --domain blog.example.com --image-max-width 2560
 `;
@@ -114,6 +129,10 @@ try {
     allowPositionals: true,
     options: {
       domain: { type: 'string', short: 'd' },
+      preview: { type: 'boolean', default: false },
+      branch: { type: 'string' },
+      'site-domain': { type: 'string' },
+      pr: { type: 'string' },
       project: { type: 'string' },
       name: { type: 'string' },
       level: { type: 'string' },
@@ -168,7 +187,17 @@ if (positionals.length > 1) {
 }
 
 const domain = opts.domain;
-if (!domain) fail('--domain is required — it is what the edge serves this workload as', { usage: true });
+// --branch and --pr are previews too (#754): they never point at production.
+const preview = opts.branch !== undefined ? { branch: opts.branch }
+  : opts.pr !== undefined ? { pr: opts.pr }
+  : opts.preview ? true : null;
+if (opts.branch !== undefined && opts.pr !== undefined) fail('--branch and --pr: name one or the other', { usage: true });
+if (opts['site-domain'] !== undefined && !preview) fail('--site-domain is for a preview; a deploy to a domain packages with --domain', { usage: true });
+try {
+  previewOptions({ domain, preview });
+} catch (err) {
+  fail(err.message.replace('A domain is required', '--domain is required'), { usage: true });
+}
 
 if (opts.images !== undefined && !IMAGE_FORMATS.has(opts.images)) {
   fail(`--images must be webp, avif or off (got "${opts.images}")`, { usage: true });
@@ -222,6 +251,8 @@ try {
     imageMaxWidth: opts['image-max-width'] ?? null,
     builderVersion: opts['builder-version'] ?? process.env.EE_BUILDER_VERSION ?? 'latest',
     domain,
+    preview,
+    siteDomain: opts['site-domain'] ?? null,
     name: opts.name,
     level,
     key: level === 1 ? (opts.key ?? process.env.EE_CDN_LEVEL1_KEY ?? null) : null,
@@ -238,7 +269,21 @@ try {
     },
     logger,
   });
-  if (opts.quiet) console.log(result.hash);
+  // Quiet: the hash, or a preview's address, for a script to read. A preview
+  // without the address it asked for prints nothing and fails, so a script
+  // never posts a hash, or a one-deploy link as a branch's or pull request's
+  // address (#1277).
+  if (opts.quiet) {
+    const wantsAlias = preview && preview !== true;
+    const address = wantsAlias ? result.previewAliasUrl : result.previewUrl;
+    // A dry run uploads nothing and so has no address: the hash, as always.
+    if (!preview || opts['dry-run']) console.log(result.hash);
+    else if (address) console.log(address);
+    else {
+      console.error(`ee-deploy: the deploy was stored, but the control plane returned no ${wantsAlias ? 'address for the branch or pull request' : 'preview address'}.`);
+      process.exit(1);
+    }
+  }
   process.exit(0);
 } catch (err) {
   console.error(`ee-deploy: ${err.message}`);

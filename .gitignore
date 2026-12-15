@@ -1,3 +1,5 @@
 node_modules/
 *.log
 .DS_Store
+# ee-deploy run from here writes its builder lockfile
+.ee-builder-lock.json

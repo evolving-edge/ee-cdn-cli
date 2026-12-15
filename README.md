@@ -20,7 +20,11 @@ npx @evolving-edge/ee-cdn-cli ./public --domain blog.example.com --project proj_
 
 ```
 ee-deploy [directory] --domain <host> [options]
+ee-deploy [directory] --preview | --branch <name> | --pr <number> [options]
 
+  --preview                Deploy without changing any domain; print the preview address.
+  --branch <name>          A preview at the branch's own address. Implies --preview.
+  --pr <number>            A preview at the pull request's own address. Implies --preview.
   --project <id>           Project ID. Required if your token is project-scoped.
   --level <0|1|2>          Encryption level. Default 0.
   --key <key>              Level 1: the key from the content's first deploy.
@@ -324,6 +328,29 @@ the edge domain cache 30s, and the node heartbeat 30s.
 
 Each deploy prints its ID (`dep_…`). Deploys are content-addressed and
 immutable, so going back to one is a pointer move, not a rebuild.
+
+## Previews
+
+```sh
+ee-deploy ./public --preview --project proj_abc               # this deploy only
+ee-deploy ./public --pr 42 --project proj_abc                 # pull request 42's address
+ee-deploy ./public --branch feature/new-nav --project proj_abc
+```
+
+A preview deploy is uploaded and recorded like any other deploy, but it changes no domain, so the live site is untouched. It prints a private address on the preview domain, such as `https://<label>.trueedge.dev/`, that only members of the project can open, after signing in to the portal.
+
+- `--preview` gives the deploy its own address.
+- `--branch` and `--pr` also give the branch or pull request one address that stays the same. Each new deploy for it moves that address to the new deploy, so a link shared in a review keeps working after every push.
+- A preview can't take `--domain`: branch and pull-request addresses never point at production. For the same reason a preview doesn't send its build ID (`--build` or `EE_CDN_BUILD_ID`), since the control plane would bind that build's domain; it says so when it drops one.
+- To publish what a preview shows, deploy the same build again with `--domain`. Unchanged content isn't uploaded again. A preview's deploy can't be promoted or rolled back to, because it has no domain or deployment target.
+
+With `--quiet`, a preview prints only its address: with `--branch` or `--pr`, the branch's or pull request's; with `--preview`, the deploy's own. If the control plane doesn't return that address, it prints nothing and exits 1, after the deploy is stored. That happens when previews are off, and for `--branch` and `--pr` when the deploy token isn't the project's own. Without `--quiet` the same case is a warning.
+
+With `--images`, pass the production host as `--site-domain <host>`, so the preview is packaged exactly as a deploy to that domain would be: ee-builder converts absolute URLs on the site's own host. It is used only for packaging, never bound.
+
+Every deploy, preview or not, prints its own preview address when the control plane has previews on.
+
+In GitHub Actions, each deploy also records its commit and branch from what Actions sets. On a pull request, that is the head commit, not GitHub's merge commit.
 
 ## Rolling back
 
