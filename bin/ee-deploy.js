@@ -39,6 +39,9 @@ WHERE IT GOES (one of)
   --branch <name>        A preview at the branch's own address, which moves to
                          the newest deploy of that branch. Implies --preview
   --pr <number>          The same for a pull request. Implies --preview
+  --site-domain <host>   A preview's production host, used only to package it
+                         as a deploy to that domain would be (with --images,
+                         absolute URLs on it are converted). Never bound.
 
 DIRECTORY
   [directory]            Built site to publish (e.g. ./public, ./dist, ./_site).
@@ -128,6 +131,7 @@ try {
       domain: { type: 'string', short: 'd' },
       preview: { type: 'boolean', default: false },
       branch: { type: 'string' },
+      'site-domain': { type: 'string' },
       pr: { type: 'string' },
       project: { type: 'string' },
       name: { type: 'string' },
@@ -188,6 +192,7 @@ const preview = opts.branch !== undefined ? { branch: opts.branch }
   : opts.pr !== undefined ? { pr: opts.pr }
   : opts.preview ? true : null;
 if (opts.branch !== undefined && opts.pr !== undefined) fail('--branch and --pr: name one or the other', { usage: true });
+if (opts['site-domain'] !== undefined && !preview) fail('--site-domain is for a preview; a deploy to a domain packages with --domain', { usage: true });
 try {
   previewOptions({ domain, preview });
 } catch (err) {
@@ -247,6 +252,7 @@ try {
     builderVersion: opts['builder-version'] ?? process.env.EE_BUILDER_VERSION ?? 'latest',
     domain,
     preview,
+    siteDomain: opts['site-domain'] ?? null,
     name: opts.name,
     level,
     key: level === 1 ? (opts.key ?? process.env.EE_CDN_LEVEL1_KEY ?? null) : null,
@@ -263,8 +269,17 @@ try {
     },
     logger,
   });
-  // Quiet: the hash, and a preview's address, for a script to read.
-  if (opts.quiet) console.log(preview ? (result.previewAliasUrl ?? result.previewUrl ?? result.hash) : result.hash);
+  // Quiet: the hash, or a preview's address, for a script to read. A preview
+  // with no address prints nothing and fails, so a script never posts a hash
+  // as a link.
+  if (opts.quiet) {
+    if (!preview) console.log(result.hash);
+    else if (result.previewAliasUrl ?? result.previewUrl) console.log(result.previewAliasUrl ?? result.previewUrl);
+    else {
+      console.error('ee-deploy: the deploy was stored, but the control plane returned no preview address.');
+      process.exit(1);
+    }
+  }
   process.exit(0);
 } catch (err) {
   console.error(`ee-deploy: ${err.message}`);

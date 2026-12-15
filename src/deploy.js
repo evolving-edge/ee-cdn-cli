@@ -105,6 +105,7 @@ export async function deploySite({
   key = null,
   generator = null,
   preview = null,
+  siteDomain = null,
   git = gitContext(),
   logger = console,
 }) {
@@ -113,6 +114,11 @@ export async function deploySite({
     throw new Error(`Not a directory: ${src}`);
   }
   const pv = previewOptions({ domain, preview });
+  // The host the site is served from, for packaging only: with images on,
+  // ee-builder rewrites absolute URLs on it, so a preview packaged without it
+  // differs from the deploy to the domain. A preview binds no domain, so it
+  // names the host with siteDomain (--site-domain); it is never sent.
+  const packDomain = domain ?? siteDomain ?? null;
   // Checked before anything is downloaded or packaged.
   const imgs = imageOptions({ images, imageHosts, imageReport, imageMaxWidth });
 
@@ -163,7 +169,13 @@ export async function deploySite({
 
   const out = scratchFile('site.ee');
   logger.info(`Packaging ${src} as a Level ${level} workload…`);
-  const result = runBuilder(bin, { src, out, level, domain, images: imgs });
+  if (pv && imgs && !packDomain) {
+    logger.warn(
+      'Preview with image conversion and no --site-domain: absolute URLs on the site\'s own host are not ' +
+        'converted, so this package can differ from a deploy to the domain. Pass --site-domain <host>.',
+    );
+  }
+  const result = runBuilder(bin, { src, out, level, domain: packDomain, images: imgs });
   logger.info(`Content hash ${result.hash}`);
   if (imgs?.report) logger.info(`Image report written to ${imgs.report}`);
 
@@ -305,8 +317,9 @@ export function previewOptions({ domain = null, preview = null } = {}) {
   const { branch = null, pr = null } = preview === true ? {} : preview;
   if (branch != null && pr != null) throw new Error('Name a branch or a pull request, not both.');
   if (branch != null) {
-    // The control plane's rule: at most 255 bytes of UTF-8, no control characters.
-    if (typeof branch !== 'string' || branch === '' || Buffer.byteLength(branch) > 255 || /[\u0000-\u001f\u007f]/.test(branch)) {
+    // The control plane's rule: at most 255 bytes of UTF-8, valid, with no
+    // control characters (C0, DEL or C1) and no replacement character.
+    if (typeof branch !== 'string' || branch === '' || !branch.isWellFormed() || Buffer.byteLength(branch) > 255 || /[\u0000-\u001f\u007f-\u009f\ufffd]/.test(branch)) {
       throw new Error(`Not a branch name: ${JSON.stringify(branch)}`);
     }
     return { branch };

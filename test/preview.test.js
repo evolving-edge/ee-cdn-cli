@@ -4,7 +4,7 @@
  */
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -33,7 +33,7 @@ function setup() {
   const bin = join(d, 'fake-ee-builder');
   writeFileSync(
     bin,
-    `#!/bin/sh\necho "$@" > "${join(d, 'args.txt')}"\nout=""\nwhile [ $# -gt 0 ]; do [ "$1" = "-out" ] && out="$2"; shift; done\n` +
+    `#!/bin/sh\n[ "$1" = "-h" ] && { printf '  -images string\\n  -image-hosts string\\n  -image-report string\\n  -image-max-width int\\n'; exit 0; }\necho "$@" > "${join(d, 'args.txt')}"\nout=""\nwhile [ $# -gt 0 ]; do [ "$1" = "-out" ] && out="$2"; shift; done\n` +
       `[ -n "$out" ] && printf 'bytes' > "$out"\necho "Content hash: ${HASH}"\necho "Files: 1"\n`,
     { mode: 0o755 },
   );
@@ -153,6 +153,11 @@ describe('preview options', () => {
     assert.throws(() => previewOptions({ preview: { branch: 'a\nb' } }), /branch/);
     assert.throws(() => previewOptions({ preview: { branch: 'x'.repeat(256) } }), /branch/);
     assert.throws(() => previewOptions({ preview: { branch: 'a', pr: '1' } }), /not both/);
+    // C1 controls, the replacement character and a lone surrogate, as the
+    // control plane refuses them.
+    for (const bad of ['a\u0085b', 'a\u009fb', 'a\ufffdb', 'a\ud800b', 'a\u007fb']) {
+      assert.throws(() => previewOptions({ preview: { branch: bad } }), /branch/, JSON.stringify(bad));
+    }
   });
 });
 
@@ -228,5 +233,38 @@ describe('a preview and a build ID', () => {
       metadata: { buildId: 'build_1' }, logger: quiet,
     });
     assert.equal(cp.upload().query.get('buildId'), 'build_1');
+  });
+});
+
+describe('packaging a preview', () => {
+  const args = (s) => readFileSync(join(s.dir, '..', 'args.txt'), 'utf8');
+
+  it('packages with --site-domain, and never sends it', async () => {
+    const s = setup();
+    const cp = controlPlane({ previewUrl: 'https://deplabel.trueedge.dev/' });
+    await deploySite({ dir: s.dir, preview: true, siteDomain: 'blog.example.com', builderPath: s.bin, cacheDir: s.cache, token: 't', git: {}, logger: quiet });
+    assert.match(args(s), /-domain blog\.example\.com/);
+    assert.equal(cp.upload().query.has('domain'), false);
+  });
+
+  it('warns about images on a preview with no --site-domain, and not with one', async () => {
+    for (const [siteDomain, warned] of [[null, true], ['blog.example.com', false]]) {
+      const s = setup();
+      controlPlane({ previewUrl: 'https://deplabel.trueedge.dev/' });
+      const log = recording();
+      await deploySite({ dir: s.dir, preview: true, siteDomain, images: 'webp', builderPath: s.bin, cacheDir: s.cache, token: 't', git: {}, logger: log });
+      assert.equal(log.lines.some((l) => l.includes('no --site-domain')), warned, String(siteDomain));
+      assert.match(args(s), /-images webp/);
+    }
+  });
+});
+
+describe('ee-deploy --site-domain', () => {
+  const bin = fileURLToPath(new URL('../bin/ee-deploy.js', import.meta.url));
+
+  it('refuses --site-domain without a preview', () => {
+    const r = spawnSync(process.execPath, [bin, scratch, '--domain', 'x.com', '--site-domain', 'x.com'], { encoding: 'utf8', env: { ...process.env, EE_CDN_TOKEN: 't' } });
+    assert.equal(r.status, 2);
+    assert.match(r.stderr, /--site-domain is for a preview/);
   });
 });
