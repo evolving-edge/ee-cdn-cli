@@ -341,7 +341,8 @@ A preview deploy is uploaded and recorded like any other deploy, but it changes 
 
 - `--preview` gives the deploy its own address.
 - `--branch` and `--pr` also give the branch or pull request one address that stays the same. Each new deploy for it moves that address to the new deploy, so a link shared in a review keeps working after every push.
-- A preview can't take `--domain`: branch and pull-request addresses never point at production. For the same reason a preview doesn't send its build ID (`--build` or `EE_CDN_BUILD_ID`), since the control plane would bind that build's domain; it says so when it drops one. To publish, deploy with `--domain`, or `ee-deploy promote` the preview's deploy.
+- A preview can't take `--domain`: branch and pull-request addresses never point at production. For the same reason a preview doesn't send its build ID (`--build` or `EE_CDN_BUILD_ID`), since the control plane would bind that build's domain; it says so when it drops one.
+- To publish what a preview shows, deploy the same build again with `--domain`. Unchanged content isn't uploaded again. A preview's deploy can't be promoted or rolled back to, because it has no domain or deployment target.
 
 With `--quiet`, a preview prints only its address: the branch's or pull request's when there is one, otherwise the deploy's own. If the control plane returns no address (previews off), it prints nothing and exits 1, after the deploy is stored.
 
