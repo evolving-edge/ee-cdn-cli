@@ -344,7 +344,7 @@ A preview deploy is uploaded and recorded like any other deploy, but it changes 
 - A preview can't take `--domain`: branch and pull-request addresses never point at production. For the same reason a preview doesn't send its build ID (`--build` or `EE_CDN_BUILD_ID`), since the control plane would bind that build's domain; it says so when it drops one.
 - To publish what a preview shows, deploy the same build again with `--domain`. Unchanged content isn't uploaded again. A preview's deploy can't be promoted or rolled back to, because it has no domain or deployment target.
 
-With `--quiet`, a preview prints only its address: the branch's or pull request's when there is one, otherwise the deploy's own. If the control plane returns no address (previews off), it prints nothing and exits 1, after the deploy is stored.
+With `--quiet`, a preview prints only its address: with `--branch` or `--pr`, the branch's or pull request's; with `--preview`, the deploy's own. If the control plane doesn't return that address, it prints nothing and exits 1, after the deploy is stored. That happens when previews are off, and for `--branch` and `--pr` when the deploy token isn't the project's own. Without `--quiet` the same case is a warning.
 
 With `--images`, pass the production host as `--site-domain <host>`, so the preview is packaged exactly as a deploy to that domain would be: ee-builder converts absolute URLs on the site's own host. It is used only for packaging, never bound.
 

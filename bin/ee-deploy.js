@@ -270,14 +270,17 @@ try {
     logger,
   });
   // Quiet: the hash, or a preview's address, for a script to read. A preview
-  // with no address prints nothing and fails, so a script never posts a hash
-  // as a link.
+  // without the address it asked for prints nothing and fails, so a script
+  // never posts a hash, or a one-deploy link as a branch's or pull request's
+  // address (#1277).
   if (opts.quiet) {
+    const wantsAlias = preview && preview !== true;
+    const address = wantsAlias ? result.previewAliasUrl : result.previewUrl;
     // A dry run uploads nothing and so has no address: the hash, as always.
     if (!preview || opts['dry-run']) console.log(result.hash);
-    else if (result.previewAliasUrl ?? result.previewUrl) console.log(result.previewAliasUrl ?? result.previewUrl);
+    else if (address) console.log(address);
     else {
-      console.error('ee-deploy: the deploy was stored, but the control plane returned no preview address.');
+      console.error(`ee-deploy: the deploy was stored, but the control plane returned no ${wantsAlias ? 'address for the branch or pull request' : 'preview address'}.`);
       process.exit(1);
     }
   }

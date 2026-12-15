@@ -226,7 +226,9 @@ export async function deploySite({
     // domain and binds it: a preview would move the live site. So a preview
     // never names its build (#754).
     delete params.buildId;
-    logger.info('Preview: the build ID is not sent, since it would bind the build\'s domain.');
+    // warn, not info: --quiet keeps warnings (stderr), and quiet CI is where
+    // EE_CDN_BUILD_ID is most likely set (#1274).
+    logger.warn('Preview: the build ID is not sent, since it would bind the build\'s domain.');
   }
 
   // Content already stored at this level for this project is deployed as it
@@ -261,6 +263,14 @@ export async function deploySite({
       logger.info(`Preview for ${pv.branch ? `branch ${pv.branch}` : `pull request #${pv.pr}`}: ${published.previewAliasUrl}`);
     }
     if (published.previewUrl) logger.info(`Preview of this deploy: ${published.previewUrl}`);
+    if ((pv.branch || pv.pr) && !published.previewAliasUrl) {
+      // The deploy's own address doesn't follow later pushes (#1277).
+      logger.warn(
+        `No address was made for ${pv.branch ? `branch ${pv.branch}` : `pull request #${pv.pr}`}, ` +
+          'so no link follows its later pushes. The control plane makes one only for a project-scoped deploy ' +
+          'token in a workspace; check EE_CDN_TOKEN is the project\'s token, and EE_CDN_PROJECT_ID (--project).',
+      );
+    }
     if (!published.previewUrl && !published.previewAliasUrl) {
       logger.warn('The control plane returned no preview address: previews may not be turned on for it.');
     }

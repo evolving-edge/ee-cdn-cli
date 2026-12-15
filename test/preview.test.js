@@ -3,7 +3,8 @@
  * and record a deploy without changing any domain, and print its addresses.
  */
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { createServer } from 'node:http';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -280,5 +281,109 @@ describe('ee-deploy --quiet --dry-run on a preview', () => {
     const r = spawnSync(process.execPath, [bin, join(d, 'site'), '--pr', '3', '--dry-run', '-q', '--builder', fake, '--cache-dir', join(d, 'c')], { encoding: 'utf8' });
     assert.equal(r.status, 0, r.stderr);
     assert.equal(r.stdout.trim(), HASH);
+  });
+});
+
+describe('notices a script sees (#1274, #1277)', () => {
+  const warnOnly = () => {
+    const lines = [];
+    return { lines, info() {}, warn: (m) => lines.push(m) };
+  };
+
+  it('a dropped build ID is a warning, so --quiet still shows it', async () => {
+    const s = setup();
+    controlPlane({ previewAliasUrl: 'https://prlabel.trueedge.dev/' });
+    const log = warnOnly();
+    await deploySite({ dir: s.dir, preview: { pr: '9' }, builderPath: s.bin, cacheDir: s.cache, token: 't', git: {}, metadata: { buildId: 'b' }, logger: log });
+    assert.ok(log.lines.some((l) => l.includes('build ID is not sent')));
+  });
+
+  it('warns when a branch or pull request gets no address of its own', async () => {
+    for (const preview of [{ pr: '9' }, { branch: 'feat' }]) {
+      const s = setup();
+      controlPlane({ previewUrl: 'https://deplabel.trueedge.dev/' });
+      const log = warnOnly();
+      await deploySite({ dir: s.dir, preview, builderPath: s.bin, cacheDir: s.cache, token: 't', git: {}, logger: log });
+      assert.ok(log.lines.some((l) => l.includes('No address was made for') && l.includes('project-scoped')), JSON.stringify(preview));
+    }
+    // Not for a deploy-only preview, which asks for no such address.
+    const s = setup();
+    controlPlane({ previewUrl: 'https://deplabel.trueedge.dev/' });
+    const log = warnOnly();
+    await deploySite({ dir: s.dir, preview: true, builderPath: s.bin, cacheDir: s.cache, token: 't', git: {}, logger: log });
+    assert.equal(log.lines.length, 0);
+  });
+});
+
+describe('ee-deploy --quiet against a control plane', () => {
+  const bin = fileURLToPath(new URL('../bin/ee-deploy.js', import.meta.url));
+
+  /** Run ee-deploy against a local control plane answering store-raw with answer. */
+  async function quietRun(args, answer) {
+    const server = createServer((req, res) => {
+      const path = new URL(req.url, 'http://x').pathname;
+      req.resume();
+      req.on('end', () => {
+        if (path.endsWith('/store-raw')) {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ deployId: 'dep_x', ...answer }));
+        } else if (path.endsWith('/status')) {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ hash: HASH, stored: false }));
+        } else {
+          res.writeHead(404);
+          res.end();
+        }
+      });
+    });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    const s = setup();
+    try {
+      return await new Promise((resolve) => {
+        const child = spawn(process.execPath, [bin, s.dir, ...args, '-q', '--builder', s.bin, '--cache-dir', s.cache,
+          '--control-plane', `http://127.0.0.1:${server.address().port}`, '--project', 'proj_a'],
+        { env: { ...process.env, EE_CDN_TOKEN: 't', GITHUB_ACTIONS: '' } });
+        let stdout = '';
+        let stderr = '';
+        child.stdout.on('data', (d) => { stdout += d; });
+        child.stderr.on('data', (d) => { stderr += d; });
+        child.on('close', (status) => resolve({ status, stdout: stdout.trim(), stderr }));
+      });
+    } finally {
+      server.close();
+    }
+  }
+
+  it('prints the pull request\'s address', async () => {
+    const r = await quietRun(['--pr', '5'], { previewUrl: 'https://dep.trueedge.dev/', previewAliasUrl: 'https://pr.trueedge.dev/' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout, 'https://pr.trueedge.dev/');
+  });
+
+  it('fails, printing nothing, when the pull request got no address', async () => {
+    const r = await quietRun(['--pr', '5'], { previewUrl: 'https://dep.trueedge.dev/' });
+    assert.equal(r.status, 1);
+    assert.equal(r.stdout, '');
+    assert.match(r.stderr, /no address for the branch or pull request/);
+    assert.match(r.stderr, /No address was made for pull request #5/);
+  });
+
+  it('a deploy-only preview prints its own address', async () => {
+    const r = await quietRun(['--preview'], { previewUrl: 'https://dep.trueedge.dev/' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout, 'https://dep.trueedge.dev/');
+  });
+
+  it('fails when previews are off', async () => {
+    const r = await quietRun(['--preview'], {});
+    assert.equal(r.status, 1);
+    assert.equal(r.stdout, '');
+    assert.match(r.stderr, /no preview address/);
+  });
+
+  it('shows a dropped build ID under --quiet', async () => {
+    const r = await quietRun(['--pr', '5', '--build', 'b_1'], { previewAliasUrl: 'https://pr.trueedge.dev/' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stderr, /build ID is not sent/);
   });
 });
