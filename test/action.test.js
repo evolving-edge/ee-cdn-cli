@@ -265,6 +265,14 @@ describe('action.yml previews (#754)', () => {
     assert.equal(r.output, '');
   });
 
+  it('skips a pull request from this repository that has no token, such as Dependabot\'s', () => {
+    const r = runDeploy({ ...pr, EE_CDN_TOKEN: '' });
+    assert.equal(r.status, 0, r.stdout);
+    assert.equal(r.argv, null);
+    assert.match(r.stdout, /::notice::No preview: this run has no deploy token/);
+    assert.equal(r.output, '');
+  });
+
   it('a preview dry run packages and sets no address', () => {
     const r = runDeploy({ ...pr, DEPLOY_DRY_RUN: 'true', EE_CDN_TOKEN: '' });
     assert.equal(r.status, 0, r.stdout);

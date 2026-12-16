@@ -189,9 +189,14 @@ runs:
             echo "::error::Previews of Level 2 sites can't be opened yet, so none is deployed. To skip this step on pull requests, add: if: github.event_name != 'pull_request'"
             exit 1
           fi
-          # GitHub gives a workflow run for a fork's pull request no secrets.
-          if [ -z "$EE_CDN_TOKEN" ] && [ "$DEPLOY_DRY_RUN" != "true" ] && [ "$PR_HEAD_REPO" != "$REPOSITORY" ]; then
-            echo "::notice::No preview: this pull request comes from a fork, and GitHub gives its workflow runs no secrets, so there is no deploy token."
+          # GitHub gives a fork's pull request no secrets, and Dependabot's
+          # (from a branch here) only Dependabot secrets: nothing to deploy with.
+          if [ -z "$EE_CDN_TOKEN" ] && [ "$DEPLOY_DRY_RUN" != "true" ]; then
+            if [ "$PR_HEAD_REPO" != "$REPOSITORY" ]; then
+              echo "::notice::No preview: this pull request comes from a fork, and GitHub gives its workflow runs no secrets, so there is no deploy token."
+            else
+              echo "::notice::No preview: this run has no deploy token. GitHub gives Dependabot's pull requests only Dependabot secrets; if this isn't one, check that token is set."
+            fi
             exit 0
           fi
           args=("--pr=$PR_NUMBER" "--level=$DEPLOY_LEVEL")
