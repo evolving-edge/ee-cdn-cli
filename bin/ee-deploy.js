@@ -177,7 +177,9 @@ if (positionals.length === 0) {
   try {
     const found = detectOutputDir(process.cwd());
     dir = found.dir;
-    console.log(`Deploying ./${found.rel} (detected: ${found.label})`);
+    // Quiet, stdout carries only the hash or the preview's address, which
+    // a script (the GitHub Action) reads whole.
+    (opts.quiet ? console.error : console.log)(`Deploying ./${found.rel} (detected: ${found.label})`);
   } catch (err) {
     fail(err.message);
   }

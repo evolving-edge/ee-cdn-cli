@@ -26,9 +26,11 @@ function declaredInputs() {
 function deployScript() {
   const step = action.slice(action.indexOf('id: deploy'));
   const body = step.slice(step.indexOf('run: |\n') + 'run: |\n'.length);
-  return body
-    .split('\n')
-    .filter((line, i, all) => line.startsWith('        ') || (line === '' && i < all.length - 1))
+  // The block ends at the first line indented less, such as the next step.
+  const lines = body.split('\n');
+  const end = lines.findIndex((line) => line !== '' && !line.startsWith('        '));
+  return lines
+    .slice(0, end === -1 ? lines.length : end)
     .map((line) => line.slice(8))
     .join('\n');
 }
@@ -40,7 +42,10 @@ function runDeploy(env) {
   const argvFile = join(actionPath, 'argv.json');
   writeFileSync(
     join(actionPath, 'bin', 'ee-deploy.js'),
-    `require('node:fs').writeFileSync(${JSON.stringify(argvFile)}, JSON.stringify(process.argv.slice(2)));\n`,
+    `require('node:fs').writeFileSync(${JSON.stringify(argvFile)}, JSON.stringify(process.argv.slice(2)));\n` +
+      // A stand-in for a quiet preview's address, or for a failure.
+      `if (process.env.STUB_STDOUT) process.stdout.write(process.env.STUB_STDOUT);\n` +
+      `if (process.env.STUB_EXIT) process.exit(Number(process.env.STUB_EXIT));\n`,
   );
   const output = join(actionPath, 'github-output');
   writeFileSync(output, '');
@@ -52,6 +57,7 @@ function runDeploy(env) {
       GITHUB_OUTPUT: output,
       DEPLOY_DOMAIN: 'blog.example.com',
       DEPLOY_LEVEL: '0',
+      DEPLOY_PREVIEW: 'false',
       ...env,
     },
     encoding: 'utf8',
@@ -167,5 +173,121 @@ describe('action.yml', () => {
     const r = runDeploy({ DEPLOY_IMAGE_HOSTS: '*' });
     assert.equal(r.status, 0, r.stdout);
     assert.deepEqual(r.argv.slice(-1), ['--image-host=*']);
+  });
+});
+
+describe('action.yml previews (#754)', () => {
+  const pr = { EVENT_NAME: 'pull_request', PR_NUMBER: '42', PR_HEAD_REPO: 'acme/site', REPOSITORY: 'acme/site', EE_CDN_TOKEN: 't', DEPLOY_PREVIEW: 'auto' };
+  const address = 'https://k3x9p2m7q4w8z1v6b5n0c2d8f4.trueedge.dev/';
+
+  it('deploys a pull request as a preview, never to the domain', () => {
+    const r = runDeploy({ ...pr, STUB_STDOUT: `${address}\n` });
+    assert.equal(r.status, 0, r.stdout);
+    assert.deepEqual(r.argv, ['--quiet', '--pr=42', '--level=0', '--site-domain=blog.example.com']);
+    assert.equal(r.output, `preview-url=${address}\n`);
+    assert.match(r.stdout, /Preview of pull request #42: /);
+  });
+
+  it('needs no domain for a preview', () => {
+    const r = runDeploy({ ...pr, DEPLOY_DOMAIN: '', STUB_STDOUT: address });
+    assert.equal(r.status, 0, r.stdout);
+    assert.deepEqual(r.argv, ['--quiet', '--pr=42', '--level=0']);
+  });
+
+  it('pull_request_target, which builds the base branch, deploys to the domain', () => {
+    const r = runDeploy({ ...pr, EVENT_NAME: 'pull_request_target' });
+    assert.equal(r.status, 0, r.stdout);
+    assert.deepEqual(r.argv, ['--domain=blog.example.com', '--level=0']);
+  });
+
+  it('fails when ee-deploy returns no address for the pull request', () => {
+    const r = runDeploy({ ...pr, STUB_EXIT: '1' });
+    assert.notEqual(r.status, 0);
+    assert.equal(r.output, '');
+  });
+
+  it('refuses an address that is not https, or not one line', () => {
+    for (const out of ['', 'abc123hash', 'http://x.trueedge.dev/', `${address}\n::set-output name=x::y`, 'https://x.trueedge.dev/ extra']) {
+      const r = runDeploy({ ...pr, STUB_STDOUT: out });
+      assert.notEqual(r.status, 0, JSON.stringify(out));
+      assert.equal(r.output, '', JSON.stringify(out));
+    }
+  });
+
+  it('a push still deploys to the domain', () => {
+    const r = runDeploy({ ...pr, EVENT_NAME: 'push', PR_NUMBER: '' });
+    assert.equal(r.status, 0, r.stdout);
+    assert.deepEqual(r.argv, ['--domain=blog.example.com', '--level=0']);
+    assert.equal(r.output, 'url=https://blog.example.com\n');
+  });
+
+  it('preview: false deploys a pull request to the domain, as before', () => {
+    const r = runDeploy({ ...pr, DEPLOY_PREVIEW: 'false' });
+    assert.equal(r.status, 0, r.stdout);
+    assert.deepEqual(r.argv, ['--domain=blog.example.com', '--level=0']);
+  });
+
+  it('refuses a preview value other than auto or false', () => {
+    for (const v of ['true', 'yes', '', 'AUTO']) {
+      const r = runDeploy({ ...pr, DEPLOY_PREVIEW: v });
+      assert.notEqual(r.status, 0, v);
+      assert.equal(r.argv, null, v);
+    }
+  });
+
+  it('a deploy to the domain still needs one', () => {
+    const r = runDeploy({ EVENT_NAME: 'push', DEPLOY_PREVIEW: 'auto', DEPLOY_DOMAIN: '' });
+    assert.notEqual(r.status, 0);
+    assert.equal(r.argv, null);
+    assert.match(r.stdout, /domain is required/);
+  });
+
+  it('refuses a Level 2 preview, which could not be opened', () => {
+    const r = runDeploy({ ...pr, DEPLOY_LEVEL: '2' });
+    assert.notEqual(r.status, 0);
+    assert.equal(r.argv, null);
+    assert.match(r.stdout, /Level 2/);
+  });
+
+  it('refuses a pull request number that is not a number', () => {
+    for (const n of ['', '0', '42; echo INJECTED', '-1', '4 2']) {
+      const r = runDeploy({ ...pr, PR_NUMBER: n });
+      assert.notEqual(r.status, 0, n);
+      assert.equal(r.argv, null, n);
+    }
+  });
+
+  it('skips a fork\'s pull request, which has no token, with a notice', () => {
+    const r = runDeploy({ ...pr, EE_CDN_TOKEN: '', PR_HEAD_REPO: 'someone/site' });
+    assert.equal(r.status, 0, r.stdout);
+    assert.equal(r.argv, null);
+    assert.match(r.stdout, /::notice::No preview/);
+    assert.equal(r.output, '');
+  });
+
+  it('skips a pull request from this repository that has no token, such as Dependabot\'s', () => {
+    const r = runDeploy({ ...pr, EE_CDN_TOKEN: '' });
+    assert.equal(r.status, 0, r.stdout);
+    assert.equal(r.argv, null);
+    assert.match(r.stdout, /::notice::No preview: this run has no deploy token/);
+    assert.equal(r.output, '');
+  });
+
+  it('a preview dry run packages and sets no address', () => {
+    const r = runDeploy({ ...pr, DEPLOY_DRY_RUN: 'true', EE_CDN_TOKEN: '' });
+    assert.equal(r.status, 0, r.stdout);
+    assert.deepEqual(r.argv, ['--pr=42', '--level=0', '--site-domain=blog.example.com', '--dry-run']);
+    assert.equal(r.output, '');
+  });
+
+  it('previews are off unless preview: auto is set (#1282)', () => {
+    assert.match(action, /\n  preview:\n(?:    .*\n)*?    default: 'false'\n/);
+    assert.match(action, /DEPLOY_PREVIEW: \$\{\{ inputs\.preview \}\}/);
+  });
+
+  it('comments only after a preview, and only when asked', () => {
+    const step = action.slice(action.indexOf('- name: Comment on the pull request'));
+    assert.match(step, /if: steps\.deploy\.outputs\.preview-url != '' && inputs\.comment == 'true'/);
+    assert.match(step, /node "\$ACTION_PATH\/src\/github-comment\.js"/);
   });
 });
