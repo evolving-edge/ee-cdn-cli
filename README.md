@@ -114,7 +114,7 @@ For CI that has no Node of its own (Hugo, Zola, Jekyll, Pelican, mdBook, Sphinx,
   with:
     hugo-version: 'latest'
 - run: hugo --minify
-- uses: evolving-edge/deploy-action@v1.0.3
+- uses: evolving-edge/deploy-action@v1.1.0
   with:
     directory: public
     domain: blog.example.com
@@ -148,7 +148,7 @@ Every input is described in the Action's [README](https://github.com/evolving-ed
 
 ### Pull-request previews
 
-Previews need an Action release newer than v1.0.3, and are off unless you set `preview: auto`. Run the same workflow on pull requests with that input, and each pull request is deployed as a preview (see "Previews" below) instead of to the domain:
+Previews need v1.1.0 or later of the Action, and are off unless you set `preview: auto`. Run the same workflow on pull requests with that input, and each pull request is deployed as a preview (see "Previews" below) instead of to the domain:
 
 ```yaml
 on:
