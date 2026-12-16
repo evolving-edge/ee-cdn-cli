@@ -148,7 +148,7 @@ Every input is described in the Action's [README](https://github.com/evolving-ed
 
 ### Pull-request previews
 
-Previews need an Action release newer than v1.0.3. Run the same workflow on pull requests, and each pull request is deployed as a preview (see "Previews" below) instead of to the domain:
+Previews need an Action release newer than v1.0.3, and are off unless you set `preview: auto`. Run the same workflow on pull requests with that input, and each pull request is deployed as a preview (see "Previews" below) instead of to the domain:
 
 ```yaml
 on:
@@ -163,6 +163,10 @@ permissions:
 # One run per pull request at a time, so two quick pushes can't race.
 concurrency:
   group: ee-deploy-${{ github.event.pull_request.number || github.ref }}
+
+# in the deploy step:
+    with:
+      preview: auto
 ```
 
 - **On `pull_request`**, the action deploys with `--pr <number>`. The domain is left untouched; if `domain` is set, it is used only to package the site as it will be published. Every other event, such as a push to `main`, deploys to the domain as before. That includes `pull_request_target`, which checks out the base branch: don't use it for previews, since building a fork's head there would run its code with your deploy token.
@@ -171,7 +175,7 @@ concurrency:
 - **The step fails** if the control plane makes no address for the pull request, which happens when the token isn't the project's own deploy token or `project` is missing. A link that wouldn't follow later pushes is never posted.
 - **A pull request with no deploy token** gets no preview, and the step skips with a notice. That is the case for pull requests from forks, which GitHub gives no secrets, and for Dependabot's, which get only Dependabot secrets.
 - **Level 2 sites** can't be previewed yet, and the step fails on a pull request. Skip the step there with `if: github.event_name != 'pull_request'`.
-- **`preview: false`** turns previews off: every event deploys to the domain, as before.
+- **Without `preview: auto`** (the default is `false`), every event deploys to the domain, pull requests included, as in earlier releases.
 
 **Node.** If the runner's Node is 22.12 or later, the action uses it and changes nothing. Otherwise it installs Node 22.12 with `actions/setup-node`, and that Node stays first on `PATH` for the rest of the job. If a later step needs a different Node, set it up after this action.
 

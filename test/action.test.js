@@ -57,7 +57,7 @@ function runDeploy(env) {
       GITHUB_OUTPUT: output,
       DEPLOY_DOMAIN: 'blog.example.com',
       DEPLOY_LEVEL: '0',
-      DEPLOY_PREVIEW: 'auto',
+      DEPLOY_PREVIEW: 'false',
       ...env,
     },
     encoding: 'utf8',
@@ -278,6 +278,11 @@ describe('action.yml previews (#754)', () => {
     assert.equal(r.status, 0, r.stdout);
     assert.deepEqual(r.argv, ['--pr=42', '--level=0', '--site-domain=blog.example.com', '--dry-run']);
     assert.equal(r.output, '');
+  });
+
+  it('previews are off unless preview: auto is set (#1282)', () => {
+    assert.match(action, /\n  preview:\n(?:    .*\n)*?    default: 'false'\n/);
+    assert.match(action, /DEPLOY_PREVIEW: \$\{\{ inputs\.preview \}\}/);
   });
 
   it('comments only after a preview, and only when asked', () => {

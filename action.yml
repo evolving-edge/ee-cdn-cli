@@ -82,13 +82,14 @@ inputs:
     default: 'false'
   preview:
     description: >-
-      "auto": on a pull_request event, deploy a preview of the pull request
-      at its own address, which follows its later pushes, and leave the
-      domain untouched. Any other event deploys to the domain, including
-      pull_request_target, which builds the base branch. "false": always
-      deploy to the domain.
+      "false" (the default): every event deploys to the domain, as in
+      earlier releases. "auto": on a pull_request event, deploy a preview
+      of the pull request at its own address, which follows its later
+      pushes, and leave the domain untouched. Any other event still
+      deploys to the domain, including pull_request_target, which builds
+      the base branch.
     required: false
-    default: 'auto'
+    default: 'false'
   comment:
     description: >-
       On a preview, post the address as one comment on the pull request,
