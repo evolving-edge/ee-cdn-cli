@@ -82,10 +82,11 @@ inputs:
     default: 'false'
   preview:
     description: >-
-      "auto": on a pull_request or pull_request_target event, deploy a
-      preview of the pull request at its own address, which follows its
-      later pushes, and leave the domain untouched. Any other event deploys
-      to the domain. "false": always deploy to the domain.
+      "auto": on a pull_request event, deploy a preview of the pull request
+      at its own address, which follows its later pushes, and leave the
+      domain untouched. Any other event deploys to the domain, including
+      pull_request_target, which builds the base branch. "false": always
+      deploy to the domain.
     required: false
     default: 'auto'
   comment:
@@ -175,9 +176,10 @@ runs:
           *) echo "::error::preview must be auto or false."; exit 1 ;;
         esac
         is_preview=false
-        if [ "$DEPLOY_PREVIEW" = auto ]; then
-          case "$EVENT_NAME" in pull_request|pull_request_target) is_preview=true ;; esac
-        fi
+        # Only pull_request: pull_request_target checks out the base branch,
+        # so its "preview" wouldn't show the pull request, and building the
+        # head there would run a fork's code with the deploy token.
+        [ "$DEPLOY_PREVIEW" = auto ] && [ "$EVENT_NAME" = pull_request ] && is_preview=true
         if [ "$is_preview" = true ]; then
           if ! [[ "$PR_NUMBER" =~ ^[1-9][0-9]{0,9}$ ]]; then
             echo "::error::This $EVENT_NAME event names no pull request number, so there is nothing to preview."

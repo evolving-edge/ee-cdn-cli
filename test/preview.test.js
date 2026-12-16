@@ -319,7 +319,7 @@ describe('ee-deploy --quiet against a control plane', () => {
   const bin = fileURLToPath(new URL('../bin/ee-deploy.js', import.meta.url));
 
   /** Run ee-deploy against a local control plane answering store-raw with answer. */
-  async function quietRun(args, answer) {
+  async function quietRun(args, answer, { detect = false } = {}) {
     const server = createServer((req, res) => {
       const path = new URL(req.url, 'http://x').pathname;
       req.resume();
@@ -338,21 +338,37 @@ describe('ee-deploy --quiet against a control plane', () => {
     });
     await new Promise((r) => server.listen(0, '127.0.0.1', r));
     const s = setup();
+    // detect: no directory is named, so ee-deploy finds a Hugo site's public/.
+    let cwd;
+    if (detect) {
+      cwd = join(s.dir, '..', 'hugo-site');
+      mkdirSync(join(cwd, 'public'), { recursive: true });
+      writeFileSync(join(cwd, 'hugo.toml'), 'title = "x"\n');
+      writeFileSync(join(cwd, 'public', 'index.html'), '<h1>hi</h1>');
+    }
     try {
       return await new Promise((resolve) => {
-        const child = spawn(process.execPath, [bin, s.dir, ...args, '-q', '--builder', s.bin, '--cache-dir', s.cache,
+        const child = spawn(process.execPath, [bin, ...(detect ? [] : [s.dir]), ...args, '-q', '--builder', s.bin, '--cache-dir', s.cache,
           '--control-plane', `http://127.0.0.1:${server.address().port}`, '--project', 'proj_a'],
-        { env: { ...process.env, EE_CDN_TOKEN: 't', GITHUB_ACTIONS: '' } });
+        { cwd, env: { ...process.env, EE_CDN_TOKEN: 't', GITHUB_ACTIONS: '' } });
+        child.stdout.setEncoding('utf8');
         let stdout = '';
         let stderr = '';
         child.stdout.on('data', (d) => { stdout += d; });
         child.stderr.on('data', (d) => { stderr += d; });
-        child.on('close', (status) => resolve({ status, stdout: stdout.trim(), stderr }));
+        child.on('close', (status) => resolve({ status, stdout: stdout.trim(), rawStdout: stdout, stderr }));
       });
     } finally {
       server.close();
     }
   }
+
+  it('prints only the address when it finds the output folder itself', async () => {
+    const r = await quietRun(['--pr', '5'], { previewAliasUrl: 'https://pr.trueedge.dev/' }, { detect: true });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.rawStdout, 'https://pr.trueedge.dev/\n');
+    assert.match(r.stderr, /Deploying \.\/public \(detected: Hugo\)/);
+  });
 
   it('prints the pull request\'s address', async () => {
     const r = await quietRun(['--pr', '5'], { previewUrl: 'https://dep.trueedge.dev/', previewAliasUrl: 'https://pr.trueedge.dev/' });

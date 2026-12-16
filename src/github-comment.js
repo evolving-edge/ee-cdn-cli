@@ -55,20 +55,25 @@ export async function upsertPreviewComment({ token, apiUrl = 'https://api.github
     return res.json();
   };
 
-  // Only a comment a bot wrote counts as ours: anyone can paste the marker
-  // into a comment of their own, and editing theirs would fail anyway.
-  let existing = null;
-  for (let page = 1; page <= MAX_PAGES && !existing; page++) {
+  // Only a comment a bot wrote counts: anyone can paste the marker into a
+  // comment of their own. Another app's comment with the marker (#763) can't
+  // be edited with this token, so on a refusal the next one is tried.
+  const candidates = [];
+  for (let page = 1; page <= MAX_PAGES; page++) {
     const comments = await call('GET', `/${pr}/comments?per_page=100&page=${page}`);
-    existing = comments.find((c) => c?.user?.type === 'Bot' && typeof c.body === 'string' && c.body.startsWith(MARKER)) ?? null;
+    candidates.push(...comments.filter((c) => c?.user?.type === 'Bot' && typeof c.body === 'string' && c.body.startsWith(MARKER)));
     if (comments.length < 100) break;
   }
 
   const body = commentBody({ url, pr, commit });
-  if (existing) {
+  for (const existing of candidates) {
     if (existing.body === body) return { action: 'unchanged', id: existing.id };
-    await call('PATCH', `/comments/${existing.id}`, { body });
-    return { action: 'updated', id: existing.id };
+    try {
+      await call('PATCH', `/comments/${existing.id}`, { body });
+      return { action: 'updated', id: existing.id };
+    } catch (err) {
+      if (err.status !== 403 && err.status !== 404) throw err;
+    }
   }
   const created = await call('POST', `/${pr}/comments`, { body });
   return { action: 'created', id: created.id };

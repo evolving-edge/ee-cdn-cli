@@ -194,10 +194,10 @@ describe('action.yml previews (#754)', () => {
     assert.deepEqual(r.argv, ['--quiet', '--pr=42', '--level=0']);
   });
 
-  it('pull_request_target previews too', () => {
-    const r = runDeploy({ ...pr, EVENT_NAME: 'pull_request_target', STUB_STDOUT: address });
+  it('pull_request_target, which builds the base branch, deploys to the domain', () => {
+    const r = runDeploy({ ...pr, EVENT_NAME: 'pull_request_target' });
     assert.equal(r.status, 0, r.stdout);
-    assert.ok(r.argv.includes('--pr=42'));
+    assert.deepEqual(r.argv, ['--domain=blog.example.com', '--level=0']);
   });
 
   it('fails when ee-deploy returns no address for the pull request', () => {

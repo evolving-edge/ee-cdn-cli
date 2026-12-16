@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { describe, it } from 'node:test';
 import { MARKER, commentBody, upsertPreviewComment } from '../src/github-comment.js';
@@ -87,7 +88,46 @@ describe('preview comment (#754)', () => {
   });
 
   it('a 403 says which permission is missing', async () => {
-    const g = github([[]], { fail: (c) => (c.method === 'POST' ? 403 : undefined) });
-    await assert.rejects(upsertPreviewComment(args(g.fetch)), (e) => e.status === 403);
+    // GitHub answers every request with 403, as for a read-only token.
+    const server = createServer((req, res) => { req.resume(); res.writeHead(403); res.end('{}'); });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    try {
+      const script = fileURLToPath(new URL('../src/github-comment.js', import.meta.url));
+      const r = await new Promise((resolve) => {
+        const child = spawn(process.execPath, [script], {
+          env: { PATH: process.env.PATH, GITHUB_TOKEN: 't', GITHUB_API_URL: `http://127.0.0.1:${server.address().port}`, GITHUB_REPOSITORY: 'acme/site', PR_NUMBER: '42', PREVIEW_URL: url },
+        });
+        let stdout = '';
+        child.stdout.on('data', (d) => { stdout += d; });
+        child.on('close', (status) => resolve({ status, stdout }));
+      });
+      assert.equal(r.status, 0);
+      assert.match(r.stdout, /::warning::.*HTTP 403.*pull-requests: write/);
+    } finally {
+      server.close();
+    }
+  });
+
+  it('passes over a marker comment it may not edit, such as another app\'s', async () => {
+    const g = github([[bot(5, `${MARKER}\nfrom a Git build`), bot(9, `${MARKER}\nold`)]], {
+      fail: (c) => (c.method === 'PATCH' && c.path.endsWith('/5') ? 403 : undefined),
+    });
+    const r = await upsertPreviewComment(args(g.fetch));
+    assert.deepEqual(r, { action: 'updated', id: 9 });
+    assert.equal(g.calls.filter((c) => c.method === 'POST').length, 0);
+  });
+
+  it('posts its own when every marker comment refuses an edit', async () => {
+    const g = github([[bot(5, `${MARKER}\nfrom a Git build`)]], {
+      fail: (c) => (c.method === 'PATCH' ? 403 : undefined),
+    });
+    const r = await upsertPreviewComment(args(g.fetch));
+    assert.equal(r.action, 'created');
+  });
+
+  it('a failure other than a refusal still stops it', async () => {
+    const g = github([[bot(5, `${MARKER}\nold`)]], { fail: (c) => (c.method === 'PATCH' ? 500 : undefined) });
+    await assert.rejects(upsertPreviewComment(args(g.fetch)), (e) => e.status === 500);
+    assert.equal(g.calls.filter((c) => c.method === 'POST').length, 0);
   });
 });
