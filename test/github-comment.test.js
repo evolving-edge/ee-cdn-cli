@@ -1,12 +1,16 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { describe, it } from 'node:test';
-import { MARKER, commentBody, upsertPreviewComment } from '../src/github-comment.js';
+import { markerFor, commentBody, upsertPreviewComment } from '../src/github-comment.js';
 
 const url = 'https://k3x9p2m7q4w8z1v6b5n0c2d8f4.trueedge.dev/';
 const sha = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
+const MARKER = markerFor(url);
 
 /** A fake GitHub API over the given comments, recording every request. */
 function github(pages = [[]], { fail } = {}) {
@@ -31,7 +35,8 @@ describe('preview comment (#754)', () => {
     assert.equal(r.action, 'created');
     const post = g.calls.find((c) => c.method === 'POST');
     assert.equal(post.path, '/repos/acme/site/issues/42/comments');
-    assert.ok(post.body.body.startsWith(MARKER));
+    assert.ok(post.body.body.startsWith(`${MARKER}\n`));
+    assert.match(post.body.body, /from commit a1b2c3d merged into the base branch/);
     assert.match(post.body.body, new RegExp(`\\*\\*Preview:\\*\\* ${url.replace(/[.]/g, '\\.')}`));
     assert.match(post.body.body, /commit a1b2c3d/);
     assert.equal(post.auth, 'Bearer gh-t');
@@ -129,5 +134,29 @@ describe('preview comment (#754)', () => {
     const g = github([[bot(5, `${MARKER}\nold`)]], { fail: (c) => (c.method === 'PATCH' ? 500 : undefined) });
     await assert.rejects(upsertPreviewComment(args(g.fetch)), (e) => e.status === 500);
     assert.equal(g.calls.filter((c) => c.method === 'POST').length, 0);
+  });
+  it('keeps one comment per site when a pull request previews several', async () => {
+    const other = 'https://q7w2e9r4t1y8u3i6o5p0a2s8d4.trueedge.dev/';
+    const g = github([[bot(5, commentBody({ url: other, pr: '42', commit: sha }))]]);
+    const r = await upsertPreviewComment(args(g.fetch));
+    assert.equal(r.action, 'created');
+    assert.equal(g.calls.filter((c) => c.method === 'PATCH').length, 0);
+    assert.notEqual(markerFor(other), MARKER);
+  });
+
+  it('runs when the action path goes through a symlink', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ee-comment-'));
+    try {
+      const link = join(dir, 'action');
+      symlinkSync(fileURLToPath(new URL('..', import.meta.url)), link);
+      const r = spawnSync(process.execPath, [join(link, 'src', 'github-comment.js')], {
+        env: { PATH: process.env.PATH, GITHUB_TOKEN: 't', GITHUB_API_URL: 'http://127.0.0.1:9', GITHUB_REPOSITORY: 'acme/site', PR_NUMBER: '42', PREVIEW_URL: url },
+        encoding: 'utf8',
+      });
+      assert.equal(r.status, 0, r.stderr);
+      assert.match(r.stdout, /::warning::The preview was deployed/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
