@@ -37,7 +37,7 @@ describe('preview comment (#754)', () => {
     assert.equal(post.path, '/repos/acme/site/issues/42/comments');
     assert.ok(post.body.body.startsWith(`${MARKER}\n`));
     assert.match(post.body.body, /from commit a1b2c3d merged into the base branch/);
-    assert.match(post.body.body, new RegExp(`\\*\\*Preview:\\*\\* ${url.replace(/[.]/g, '\\.')}`));
+    assert.ok(post.body.body.includes(`**Preview:** ${url}`));
     assert.match(post.body.body, /commit a1b2c3d/);
     assert.equal(post.auth, 'Bearer gh-t');
   });
